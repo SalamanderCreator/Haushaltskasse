@@ -1166,6 +1166,17 @@ document.addEventListener('submit', (ev) => {
 });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeSheet(); });
 
+// Bildschirmtastatur: sichtbare Höhe als CSS-Variable, damit das Eingabefenster nicht unter der Tastatur verschwindet
+if (window.visualViewport) {
+  const setVh = () => document.documentElement.style.setProperty('--vvh', `${window.visualViewport.height}px`);
+  window.visualViewport.addEventListener('resize', setVh);
+  setVh();
+}
+// Fokussiertes Feld in den sichtbaren Bereich holen, wenn die Tastatur aufgeht
+document.addEventListener('focusin', (ev) => {
+  if (ev.target.closest?.('.sheet')) setTimeout(() => ev.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+});
+
 // Service Worker: neue Versionen sofort holen und die App dann einmal neu laden
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadController = Boolean(navigator.serviceWorker.controller);

@@ -158,9 +158,9 @@ input:focus, select:focus { outline: 2px solid var(--primary); outline-offset: -
 .err { color: var(--danger); font-size: 14px; min-height: 18px; }
 
 /* Sheet */
-.backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+.backdrop { position: fixed; left: 0; right: 0; top: 0; height: var(--vvh, 100dvh); background: rgba(0,0,0,.4); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
 .sheet {
-  background: var(--card); width: 100%; max-width: 640px; max-height: 94vh; overflow: auto;
+  background: var(--card); width: 100%; max-width: 640px; max-height: 94vh; max-height: calc(var(--vvh, 100dvh) * 0.94); overflow: auto; overscroll-behavior: contain;
   border-radius: 18px 18px 0 0; padding: 0 16px calc(20px + env(safe-area-inset-bottom));
   animation: up .18s ease-out;
 }
