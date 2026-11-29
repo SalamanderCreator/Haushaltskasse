@@ -65,16 +65,30 @@ async function boot() {
   const inv = location.hash.match(/invite=([a-f0-9]+)/);
   if (inv) { localStorage.setItem('hk-pending-invite', inv[1]); history.replaceState(null, '', location.pathname); }
   try {
-    const { user } = await store.init();
+    const { user } = await step('Verbindung wird hergestellt', store.init());
     if (store.mode === 'cloud') {
-      store.adapter.onAuth((u) => { if (u && !store.hid) startOnce().catch(fail); if (!u) { starting = null; renderLogin(); } });
+      // Supabase-Aufrufe nie direkt im Auth-Callback (sonst kann sich supabase-js verklemmen) → per setTimeout entkoppeln
+      store.adapter.onAuth((u) => setTimeout(() => { if (u && !store.hid) startOnce().catch(showStartError); if (!u) { starting = null; renderLogin(); } }, 0));
       if (!user) return renderLogin();
     }
     await startOnce();
-  } catch (e) {
-    console.error(e);
-    $('#app').innerHTML = `<div class="center"><div><p><b>Die App konnte nicht starten.</b></p><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Neu laden</button></div></div>`;
-  }
+  } catch (e) { showStartError(e); }
+}
+
+function showStartError(e) {
+  console.error(e);
+  $('#app').innerHTML = `<div class="center"><div style="max-width:380px"><p><b>Die App konnte nicht starten.</b></p><p class="muted">${esc(e?.message || e)}</p>
+    <div class="row" style="justify-content:center"><button class="btn primary" onclick="location.reload()">Neu laden</button>${store.mode === 'cloud' ? '<button class="btn ghost" id="err-logout">Abmelden</button>' : ''}</div></div></div>`;
+  const lo = $('#err-logout');
+  if (lo) lo.onclick = () => store.adapter.logout().finally(() => location.reload());
+}
+
+// Ladeanzeige mit aktuellem Schritt; nach 20 s Fehlermeldung statt endlosem Laden
+function step(label, promise) {
+  if (!store.hid) $('#app').innerHTML = `<div class="center muted">${esc(label)} …</div>`;
+  let t;
+  const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`Zeitüberschreitung bei: ${label}. Bitte Internetverbindung prüfen und neu laden.`)), 20000); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
 
 let starting = null;
@@ -84,19 +98,19 @@ async function start() {
   const code = localStorage.getItem('hk-pending-invite');
   if (code && store.mode === 'cloud') {
     try {
-      const hid = await store.adapter.claimInvite(code);
+      const hid = await step('Einladung wird angenommen', store.adapter.claimInvite(code));
       localStorage.setItem('hk-last-household', hid);
       toast('Einladung angenommen 🎉');
     } catch (e) { fail(e); }
     localStorage.removeItem('hk-pending-invite');
   }
-  const hs = await store.refreshHouseholds();
+  const hs = await step('Haushalte werden geladen', store.refreshHouseholds());
   if (!hs.length) return renderOnboarding();
   const last = localStorage.getItem('hk-last-household');
-  await store.open(hs.some((h) => h.id === last) ? last : hs[0].id);
+  await step('Daten werden geladen', store.open(hs.some((h) => h.id === last) ? last : hs[0].id));
 }
 
-store.on(() => render());
+store.on(() => { try { render(); } catch (e) { showStartError(e); } });
 
 // ---------- Anmeldung & erster Haushalt ----------
 // Supabase-Fehlermeldungen verständlich machen
