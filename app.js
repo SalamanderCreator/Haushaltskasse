@@ -613,7 +613,7 @@ function openExpense(id) {
       <p id="x-recur-hint" class="muted small ${draft.recur ? '' : 'hidden'}" style="margin:6px 0 0">Ab dem Datum wird die Ausgabe automatisch zu jedem Termin mit denselben Einstellungen eingetragen (bei Fremdwährung zum dann aktuellen Kurs).</p>
     </div>`}
     <div><label class="f">In der Statistik verteilen</label>
-      <select id="x-spread">${[[1, 'Nicht verteilen (nur im Buchungsmonat)'], [3, 'Auf 3 Monate'], [6, 'Auf 6 Monate'], [12, 'Auf 12 Monate (1 Jahr)'], [24, 'Auf 24 Monate']].map(([n, l]) => `<option value="${n}" ${draft.spread === n ? 'selected' : ''}>${l}</option>`).join('')}${[1, 3, 6, 12, 24].includes(draft.spread) ? '' : `<option value="${draft.spread}" selected>Auf ${draft.spread} Monate</option>`}</select>
+      <select id="x-spread">${[[1, 'Nicht verteilen (nur im Buchungsmonat)'], [3, 'Auf 3 Monate'], [6, 'Auf 6 Monate'], [12, 'Auf 12 Monate (1 Jahr)'], [24, 'Auf 24 Monate (2 Jahre)'], [36, 'Auf 36 Monate (3 Jahre)'], [48, 'Auf 48 Monate (4 Jahre)']].map(([n, l]) => `<option value="${n}" ${draft.spread === n ? 'selected' : ''}>${l}</option>`).join('')}${[1, 3, 6, 12, 24, 36, 48].includes(draft.spread) ? '' : `<option value="${draft.spread}" selected>Auf ${draft.spread} Monate</option>`}</select>
       <p class="muted small" style="margin:4px 0 0">Z. B. Versicherung: In der Monatsstatistik zählt dann jeden Monat ein Teil. Für den Saldo zählt der volle Betrag sofort.</p>
     </div>
     <div>
