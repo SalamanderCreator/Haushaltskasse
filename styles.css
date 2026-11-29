@@ -13,6 +13,7 @@
   --bar: #14b8a6;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.05);
   --radius: 14px;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s-other: #a3a9a6;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -30,6 +31,7 @@
     --danger: #f87171;
     --bar: #2dd4bf;
     --shadow: none;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s-other: #5f6a66;
     color-scheme: dark;
   }
 }
@@ -209,3 +211,17 @@ input:focus, select:focus { outline: 2px solid var(--primary); outline-offset: -
 .topcat .a { font-size: 10px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topcat.on { border-color: var(--primary); background: var(--primary-soft); }
 .sheet .head .btn.sm { min-height: 36px; }
+
+/* Kuchendiagramm */
+.pie { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.pie svg { width: 170px; height: 170px; flex: none; margin: 0 auto; }
+.pie svg path { transition: opacity .15s; }
+.pie.hl svg path:not(.on) { opacity: .35; }
+.pie-sum { font-size: 15px; font-weight: 700; fill: var(--text); }
+.pie-sub { font-size: 11px; fill: var(--muted); }
+.pielegend { flex: 1; min-width: 220px; }
+.pierow { display: grid; grid-template-columns: 12px 22px 1fr auto; align-items: center; gap: 6px; width: 100%; padding: 7px 0; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; font-size: 14px; }
+.pierow:last-child { border-bottom: 0; }
+.pierow .dot { width: 12px; height: 12px; border-radius: 4px; }
+.pierow .pe { font-size: 18px; text-align: center; }
+.pierow .pl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

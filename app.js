@@ -383,12 +383,40 @@ function viewStats(c) {
   html += areaChips(c, ui.statArea, 'statArea');
   html += `<div class="card"><div class="s muted">${ui.statMode === 'total' ? 'Ausgaben gesamt' : 'Mein Anteil'}</div><div class="big">${fmtC(total)}</div><div class="muted small">${inPeriod.length} Einträge</div></div>`;
 
+  // Kuchendiagramm (Donut) + Legende. Größte 7 Anteile in festen Farben, der Rest als „Andere“ (grau).
   const bars = (rows, action) => {
-    const max = Math.max(1, ...rows.map((r) => r.v));
-    return rows.map((r) => `<button class="statrow" ${action ? `data-action="${action}" data-v="${r.id}"` : ''}>
-      <span style="font-size:20px">${esc(r.emoji)}</span><span>${esc(r.label)}</span>
-      <span class="amt">${fmtC(r.v)} <span class="muted small">${total ? Math.round((r.v / total) * 100) : 0} %</span></span>
-      <div class="barwrap"><div class="bar" style="width:${(r.v / max) * 100}%"></div></div></button>`).join('');
+    rows = rows.filter((r) => r.v > 0);
+    const sum = rows.reduce((a, r) => a + r.v, 0);
+    if (!sum) return '<p class="muted">Keine Ausgaben im Zeitraum.</p>';
+    let shown = rows;
+    if (rows.length > 8) {
+      const rest = rows.slice(7);
+      shown = [...rows.slice(0, 7), { id: null, emoji: '➕', label: `Andere (${rest.length})`, v: rest.reduce((a, r) => a + r.v, 0), other: true }];
+    }
+    const color = (r, i) => (r.other ? 'var(--s-other)' : `var(--s${i + 1})`);
+    const R = 80, r0 = 50, C = 90;
+    const pt = (a, rad) => `${(C + rad * Math.sin(a)).toFixed(2)} ${(C - rad * Math.cos(a)).toFixed(2)}`;
+    let a0 = 0;
+    const slices = shown.map((r, i) => {
+      const f = r.v / sum;
+      const pct = `${String(Math.round(f * 1000) / 10).replace('.', ',')} %`;
+      const tip = `${r.label}: ${fmtC(r.v)} (${pct})`;
+      if (f >= 0.9999) return `<g><title>${esc(tip)}</title><circle cx="${C}" cy="${C}" r="${(R + r0) / 2}" fill="none" stroke="${color(r, i)}" stroke-width="${R - r0}"/></g>`;
+      const a1 = a0 + f * 2 * Math.PI, big = f > 0.5 ? 1 : 0;
+      const d = `M ${pt(a0, R)} A ${R} ${R} 0 ${big} 1 ${pt(a1, R)} L ${pt(a1, r0)} A ${r0} ${r0} 0 ${big} 0 ${pt(a0, r0)} Z`;
+      a0 = a1;
+      return `<path d="${d}" fill="${color(r, i)}" stroke="var(--card)" stroke-width="2" stroke-linejoin="round" data-slice="${i}"><title>${esc(tip)}</title></path>`;
+    }).join('');
+    const legend = shown.map((r, i) => {
+      const clickable = action && r.id;
+      return `<${clickable ? 'button' : 'div'} class="pierow" ${clickable ? `data-action="${action}" data-v="${r.id}"` : ''} data-slice="${i}">
+        <span class="dot" style="background:${color(r, i)}"></span><span class="pe">${esc(r.emoji)}</span><span class="pl">${esc(r.label)}</span>
+        <span class="amt">${fmtC(r.v)} <span class="muted small">${Math.round((r.v / sum) * 100)} %</span></span></${clickable ? 'button' : 'div'}>`;
+    }).join('');
+    return `<div class="pie"><svg viewBox="0 0 180 180" role="img" aria-label="Kuchendiagramm">${slices}
+      <text x="${C}" y="${C - 2}" text-anchor="middle" class="pie-sum">${esc(fmtC(sum).replace(/,\d\d\s?€/, ' €'))}</text>
+      <text x="${C}" y="${C + 14}" text-anchor="middle" class="pie-sub">gesamt</text></svg>
+      <div class="pielegend">${legend}</div></div>`;
   };
 
   if (ui.statArea === 'all' && c.visAreas.length > 1) {
