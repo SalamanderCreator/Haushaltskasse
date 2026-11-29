@@ -74,10 +74,10 @@ class LocalAdapter {
 class CloudAdapter {
   mode = 'cloud';
   async init() {
-    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
+    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.80.0/+esm');
     this.sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       db: { schema: 'haushalt' }, // eigenes Schema, damit sich das Supabase-Projekt mit anderen Apps teilen lässt
-      auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce', storageKey: 'hk-auth' },
+      auth: { persistSession: true, detectSessionInUrl: true, flowType: 'implicit', storageKey: 'hk-auth' },
     });
     const { data } = await this.sb.auth.getSession();
     this.user = data.session?.user || null;

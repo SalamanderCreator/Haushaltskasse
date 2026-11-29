@@ -66,15 +66,18 @@ async function boot() {
   try {
     const { user } = await store.init();
     if (store.mode === 'cloud') {
-      store.adapter.onAuth((u) => { if (u && !store.hid) start().catch(fail); if (!u) renderLogin(); });
+      store.adapter.onAuth((u) => { if (u && !store.hid) startOnce().catch(fail); if (!u) { starting = null; renderLogin(); } });
       if (!user) return renderLogin();
     }
-    await start();
+    await startOnce();
   } catch (e) {
     console.error(e);
     $('#app').innerHTML = `<div class="center"><div><p><b>Die App konnte nicht starten.</b></p><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Neu laden</button></div></div>`;
   }
 }
+
+let starting = null;
+const startOnce = () => (starting ||= start().finally(() => { if (!store.hid) starting = null; }));
 
 async function start() {
   const code = localStorage.getItem('hk-pending-invite');
@@ -120,7 +123,7 @@ function renderLogin() {
   };
   $('#code-form').onsubmit = async (e) => {
     e.preventDefault();
-    try { await store.adapter.verifyCode(localStorage.getItem('hk-email'), $('#login-code').value.trim()); await start(); } catch (err) { fail(err); }
+    try { await store.adapter.verifyCode(localStorage.getItem('hk-email'), $('#login-code').value.trim()); await startOnce(); } catch (err) { fail(err); }
   };
 }
 
