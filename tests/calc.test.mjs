@@ -12,7 +12,7 @@ test('parseNum', () => {
 test('gleich, Cent-Rest verteilt', () => {
   const r = computeShares({ amount_eur: 10, split_mode: 'equal', splits: { a: null, b: null, c: null } });
   assert.ok(r.ok);
-  assert.deepEqual(Object.values(r.shares).sort(), [333, 333, 334]);
+  assert.ok(Object.values(r.shares).every((v) => Math.abs(v - 1000 / 3) < 1e-9));
 });
 
 test('Prozent mit Rest auf leere', () => {

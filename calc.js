@@ -22,7 +22,7 @@ const isBlank = (v) => v === null || v === undefined || v === '' || Number.isNaN
  *  - equal:   alle Teilnehmenden gleich
  *  - percent: eingetragene Prozente fest, der Rest wird gleichmäßig auf die leeren verteilt
  *  - amount:  eingetragene Beträge (in Originalwährung) fest, der Rest gleichmäßig auf die leeren
- * Rückgabe: { ok, error, shares: {memberId: cents} }
+ * Rückgabe: { ok, error, shares: {memberId: cents (bei gleicher Teilung auch Bruchteile)} }
  */
 export function computeShares(exp) {
   // Erstattung / Einnahme (negativer Betrag): wie eine Ausgabe rechnen und das Vorzeichen umdrehen
@@ -57,9 +57,8 @@ export function computeShares(exp) {
     if (rest < 0) {
       return { ok: false, error: mode === 'percent' ? 'Die Prozente ergeben mehr als 100 %.' : 'Die Beträge ergeben mehr als die Gesamtsumme.', shares };
     }
-    const base = Math.floor(rest / open.length);
-    let extra = rest - base * open.length;
-    for (const id of open) { shares[id] = base + (extra > 0 ? 1 : 0); extra--; }
+    // exakt teilen (Bruchteile von Cent), gerundet wird erst beim Saldo – so wie Tricount
+    for (const id of open) shares[id] = rest / open.length;
     return { ok: true, error: null, shares };
   }
   // Alles fest eingetragen: kleine Rundungsdifferenzen (ein paar Cent) auf den größten Anteil
@@ -96,6 +95,7 @@ export function computeBalances(memberIds, expenses, settlements) {
     add(s.from_id, c);
     add(s.to_id, -c);
   }
+  for (const id of Object.keys(bal)) bal[id] = Math.sign(bal[id]) * Math.round(Math.abs(bal[id])) || 0;
   return bal;
 }
 

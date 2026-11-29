@@ -202,10 +202,24 @@ function expenseItem(c, e) {
   </button>`;
 }
 
+function settlementItem(c, s) {
+  return `<div class="item">
+    <span class="emo">🤝</span>
+    <span class="grow"><div class="t">${esc(c.memById.get(s.from_id)?.name || '?')} → ${esc(c.memById.get(s.to_id)?.name || '?')}</div>
+      <div class="s">Geldtransfer${s.area_id ? ' · ' + esc(c.areaById.get(s.area_id)?.name || '') : ''}${s.note ? ' · ' + esc(s.note) : ''}</div></span>
+    <span class="amt">${fmt(Number(s.amount_eur))}</span>
+    <button class="iconbtn" data-action="del-settlement" data-id="${s.id}" data-confirm="Löschen?" title="Löschen">🗑️</button>
+  </div>`;
+}
+
 function viewExpenses(c) {
   const inArea = (e) => ui.listArea === 'all' || c.areaOf(e) === ui.listArea;
   const list = c.past.filter(inArea).sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
   const planned = c.future.filter(inArea).sort((a, b) => a.date.localeCompare(b.date));
+  const sets = c.d.settlements.filter((s) => (ui.listArea === 'all' ? !s.area_id || c.visAreaIds.has(s.area_id) : s.area_id === ui.listArea));
+  const all = [...list.map((e) => ({ e })), ...sets.map((s) => ({ s, date: s.date }))]
+    .map((x) => ({ ...x, date: x.e ? x.e.date : x.date, at: String((x.e || x.s).created_at || '') }))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at));
   const bal = computeBalances(c.d.members.map((m) => m.id), c.past, c.d.settlements.filter((s) => !s.area_id || c.visAreaIds.has(s.area_id)));
   const myBal = bal[c.me?.id] || 0;
   let html = `<button class="card item" data-action="tab" data-v="balances" style="padding:14px">
@@ -213,7 +227,7 @@ function viewExpenses(c) {
       <div class="s">${myBal > 0 ? 'Du bekommst Geld zurück' : myBal < 0 ? 'Du schuldest anderen Geld' : 'Alles ausgeglichen'}</div></span>
       <span class="muted">›</span></button>`;
   html += areaChips(c, ui.listArea, 'listArea');
-  if (!list.length && !planned.length) {
+  if (!all.length && !planned.length) {
     html += `<div class="card center" style="min-height:200px"><div><div style="font-size:40px">🪙</div><p>Noch keine Ausgaben.</p><button class="btn primary" data-action="new-expense">Erste Ausgabe eintragen</button></div></div>`;
     return html;
   }
@@ -221,20 +235,21 @@ function viewExpenses(c) {
     html += `<div class="day">Geplant</div><div class="card" style="padding:4px 14px">${planned.map((e) => expenseItem(c, e)).join('')}</div>`;
   }
   let lastMonth = null, lastDay = null, open = false;
-  for (const e of list) {
-    const ym = e.date.slice(0, 7);
+  for (const x of all) {
+    const e = x.e || x.s;
+    const ym = x.date.slice(0, 7);
     if (ym !== lastMonth) {
       if (open) html += '</div>';
       const sum = list.filter((x) => x.date.startsWith(ym)).reduce((s, x) => s + toCents(x.amount_eur), 0);
       html += `<div class="day row" style="font-size:15px;color:var(--text)"><span class="grow">${monthName(ym)}</span><span class="muted small">${fmtC(sum)}</span></div>`;
       lastMonth = ym; lastDay = null; open = false;
     }
-    if (e.date !== lastDay) {
+    if (x.date !== lastDay) {
       if (open) html += '</div>';
-      html += `<div class="day">${fmtDay(e.date)}</div><div class="card" style="padding:4px 14px">`;
-      lastDay = e.date; open = true;
+      html += `<div class="day">${fmtDay(x.date)}</div><div class="card" style="padding:4px 14px">`;
+      lastDay = x.date; open = true;
     }
-    html += expenseItem(c, e);
+    html += x.e ? expenseItem(c, e) : settlementItem(c, e);
   }
   if (open) html += '</div>';
   return html;
@@ -266,7 +281,7 @@ function viewBalances(c) {
       <div class="grow"><b>${esc(c.name(t.from))}</b> <span class="muted">zahlt an</span> <b>${esc(c.name(t.to))}</b><div class="big" style="font-size:20px">${fmtC(t.cents)}</div></div>
       <button class="btn sm primary" data-action="settle" data-from="${t.from}" data-to="${t.to}" data-cents="${t.cents}">Ausgleichen</button>
     </div>`).join('') : '<p class="muted">🎉 Alles ausgeglichen, niemand schuldet etwas.</p>'}
-    <button class="btn sm ghost" style="margin-top:8px" data-action="settle">Andere Zahlung eintragen</button>
+    <button class="btn sm ghost" style="margin-top:8px" data-action="settle">🤝 Geldtransfer eintragen</button>
   </div>`;
   const sorted = [...sets].sort((a, b) => b.date.localeCompare(a.date));
   if (sorted.length) {
@@ -489,6 +504,7 @@ function openExpense(id) {
 
   const body = `
   <form id="exp-form" class="stack" autocomplete="off">
+    ${e ? '' : '<button type="button" class="btn sm ghost" id="x-transfer" style="align-self:flex-start">🤝 Stattdessen Geldtransfer eintragen</button>'}
     ${parent ? `<div class="card small" style="margin:0">🔁 Teil der Wiederholung „${esc(parent.title || c.catById.get(parent.category_id)?.name || '')}“ (${recurLabel(parent.recur)}). Änderungen gelten nur für diesen Termin. <button type="button" class="btn sm" data-open="${parent.id}">Vorlage bearbeiten</button></div>` : ''}
     <div>
       <div class="amount-row">
@@ -621,6 +637,7 @@ function openExpense(id) {
       renderPayer(); renderSplit();
     };
     q('#x-mode').onclick = (ev) => { const b = ev.target.closest('[data-mode]'); if (!b) return; draft.split_mode = b.dataset.mode; draft.values = {}; renderSplit(); };
+    if (q('#x-transfer')) q('#x-transfer').onclick = () => openSettle(null, null, 0);
     const pOpen = el.querySelector('[data-open]');
     if (pOpen) pOpen.onclick = () => openExpense(pOpen.dataset.open);
     if (q('#x-recur')) {
@@ -666,20 +683,21 @@ function openExpense(id) {
 }
 
 // ---------- Ausgleich ----------
-function openSettle(from, to, cents) {
+function openSettle(from, to, cents, area) {
   const c = ctx();
-  const areaId = ui.balArea === 'all' ? null : ui.balArea;
-  const people = areaId ? c.areaMembers(areaId) : c.d.members;
+  const cur = area ?? (ui.view === 'expenses' ? ui.listArea : ui.balArea);
+  const areaId = cur === 'all' ? null : cur;
+  const people = c.d.members;
   const sel = (id, cur) => `<select id="${id}">${people.map((m) => `<option value="${m.id}" ${m.id === cur ? 'selected' : ''}>${esc(c.name(m.id))}</option>`).join('')}</select>`;
-  openSheet('Ausgleich eintragen', `
+  openSheet('Geldtransfer eintragen', `
     <form id="st-form" class="stack">
-      <p class="muted small" style="margin:0">Trägt ein, dass jemand das Geld direkt überwiesen oder bar gegeben hat. Der Saldo wird dadurch ausgeglichen.</p>
+      <p class="muted small" style="margin:0">Für Geld, das direkt von einer Person an eine andere gegangen ist (Überweisung, bar, PayPal). Das verändert die Salden, ist aber keine Ausgabe.</p>
       <div><label class="f">Wer zahlt?</label>${sel('st-from', from || c.me?.id)}</div>
       <div><label class="f">An wen?</label>${sel('st-to', to || people.find((m) => m.id !== (from || c.me?.id))?.id)}</div>
       <div><label class="f">Betrag in €</label><input id="st-amount" inputmode="decimal" value="${cents ? numStr(cents / 100) : ''}" required></div>
       <div class="row"><div class="grow"><label class="f">Datum</label><input type="date" id="st-date" value="${today()}"></div>
       <div class="grow"><label class="f">Notiz (optional)</label><input id="st-note" placeholder="z. B. PayPal"></div></div>
-      ${areaId ? `<p class="small muted" style="margin:0">Wird dem Bereich ${esc(c.areaById.get(areaId)?.name)} zugeordnet.</p>` : ''}
+      <div><label class="f">Bereich</label><select id="st-area"><option value="">Ohne Bereich (zählt nur im Gesamtsaldo)</option>${c.visAreas.map((a) => `<option value="${a.id}" ${a.id === areaId ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select></div>
       <div class="err" id="st-err"></div>
       <button class="btn primary block">Als bezahlt markieren</button>
     </form>`, (el) => {
@@ -690,7 +708,7 @@ function openSettle(from, to, cents) {
       if (f === t) return (el.querySelector('#st-err').textContent = 'Zahler und Empfänger müssen verschieden sein.');
       if (!(amt > 0)) return (el.querySelector('#st-err').textContent = 'Bitte einen Betrag eingeben.');
       try {
-        await store.save('settlements', { from_id: f, to_id: t, amount_eur: Math.round(amt * 100) / 100, date: el.querySelector('#st-date').value || today(), note: el.querySelector('#st-note').value.trim() || null, area_id: areaId });
+        await store.save('settlements', { from_id: f, to_id: t, amount_eur: Math.round(amt * 100) / 100, date: el.querySelector('#st-date').value || today(), note: el.querySelector('#st-note').value.trim() || null, area_id: el.querySelector('#st-area').value || null });
         closeSheet(); toast('Ausgleich eingetragen 🤝');
       } catch (err) { fail(err); }
     };
@@ -700,6 +718,11 @@ function openSettle(from, to, cents) {
 
 // ---------- Tricount-Import ----------
 const GENERIC = new Set(['UNCATEGORIZED', 'OTHER']);
+// Gleichmäßig geteilte Einträge (Tricount rundet im Export auf Cent) als „gleich“ übernehmen
+const isEqual = (e) => {
+  const v = Object.values(e.shares);
+  return v.length > 1 && Math.max(...v) - Math.min(...v) <= 0.011 && Math.abs(v.reduce((a, b) => a + b, 0) - e.total) < 0.005;
+};
 function openTricountImport() {
   const st = { data: null, area: null, persons: {}, cats: {}, keywords: true, fileName: '' };
   const c0 = ctx();
@@ -747,14 +770,20 @@ function openTricountImport() {
       const areaCatIds = new Set(areaCats.map((k) => k.id));
       const keyOf = (date, amt, title) => `${date}|${Number(amt).toFixed(2)}|${String(title || '').toLowerCase().trim()}`;
       const existing = new Map();
-      for (const e of c.d.expenses) if (areaCatIds.has(e.category_id)) { const k = keyOf(e.date, e.amount_eur, e.title); existing.set(k, (existing.get(k) || 0) + 1); }
-      const rows = [];
+      for (const e of c.d.expenses) if (areaCatIds.has(e.category_id)) { const k = keyOf(e.date, e.amount_eur, e.title); if (!existing.has(k)) existing.set(k, []); existing.get(k).push(e); }
+      const rows = [], fixes = [];
       let dupes = 0, zero = 0, byKeyword = 0;
       const bal = {};
       for (const e of st.data.entries) {
         if (!e.total || !Object.keys(e.shares).length) { zero++; continue; }
         const k = keyOf(e.date, e.total, e.description);
-        if (existing.get(k) > 0) { existing.set(k, existing.get(k) - 1); dupes++; continue; }
+        if (existing.get(k)?.length) {
+          const ex = existing.get(k).shift();
+          dupes++;
+          // früher importierte, gleich geteilte Einträge auf exakte Teilung umstellen
+          if (isEqual(e) && ex.split_mode === 'amount') fixes.push({ ...ex, split_mode: 'equal', splits: Object.fromEntries(Object.keys(ex.splits || {}).map((id) => [id, null])) });
+          continue;
+        }
         let ref = catRef[e.category];
         if (st.keywords && GENERIC.has(e.category)) {
           const rule = KEYWORD_RULES.find(([re]) => re.test(e.description));
@@ -763,9 +792,11 @@ function openTricountImport() {
         }
         rows.push({ e, ref });
         bal[e.paid_by] = (bal[e.paid_by] || 0) + toCents(e.total);
-        for (const [p, v] of Object.entries(e.shares)) bal[p] = (bal[p] || 0) - toCents(v);
+        const n = Object.keys(e.shares).length;
+        for (const [p, v] of Object.entries(e.shares)) bal[p] = (bal[p] || 0) - (isEqual(e) ? (e.total * 100) / n : toCents(v));
       }
-      return { rows, dupes, zero, byKeyword, newCats, bal };
+      for (const k of Object.keys(bal)) bal[k] = Math.sign(bal[k]) * Math.round(Math.abs(bal[k]));
+      return { rows, fixes, dupes, zero, byKeyword, newCats, bal };
     };
 
     const renderPlan = () => {
@@ -792,12 +823,13 @@ function openTricountImport() {
         <div class="card" style="margin:0 0 12px"><h2>Vorschau</h2>
           <p style="margin:0 0 6px"><b>${p.rows.length}</b> Einträge werden importiert${p.byKeyword ? `, davon ${p.byKeyword} per Stichwort einsortiert` : ''}.</p>
           ${p.dupes ? `<p class="muted small" style="margin:0 0 6px">${p.dupes} sind schon vorhanden und werden übersprungen.</p>` : ''}
+          ${p.fixes.length ? `<p class="small" style="margin:0 0 6px">${p.fixes.length} schon importierte Einträge werden auf exakt halbe Anteile korrigiert (wie in Tricount, behebt Cent-Abweichungen).</p>` : ''}
           ${p.zero ? `<p class="muted small" style="margin:0 0 6px">${p.zero} Einträge mit 0 € werden übersprungen.</p>` : ''}
           ${p.newCats.size ? `<p class="muted small" style="margin:0 0 6px">Neue Kategorien: ${[...p.newCats].map(([n, e]) => esc(e + ' ' + n)).join(', ')}</p>` : ''}
           ${Object.keys(p.bal).length ? `<p class="small" style="margin:8px 0 0">Saldo aus dieser Datei (sollte zu Tricount passen): ${Object.entries(p.bal).map(([n, v]) => `<b>${esc(n)}</b> <span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${fmtC(v)}</span>`).join(' · ')}</p>` : ''}
         </div>
         <div class="err" id="tc-err"></div>
-        <button class="btn primary block" id="tc-go" ${p.rows.length ? '' : 'disabled'}>${p.rows.length} Einträge importieren</button>`;
+        <button class="btn primary block" id="tc-go" ${p.rows.length || p.fixes.length ? '' : 'disabled'}>${p.rows.length ? `${p.rows.length} Einträge importieren` : `${p.fixes.length} Einträge korrigieren`}</button>`;
       box.querySelectorAll('[data-person]').forEach((s) => (s.onchange = () => { st.persons[s.dataset.person] = s.value; renderPlan(); }));
       box.querySelectorAll('[data-cat]').forEach((s) => (s.onchange = () => { st.cats[s.dataset.cat] = s.value; renderPlan(); }));
       q('#tc-kw').onchange = (ev) => { st.keywords = ev.target.checked; renderPlan(); };
@@ -831,15 +863,15 @@ function openTricountImport() {
       const rows = p.rows.map(({ e, ref }) => ({
         category_id: ref.id || newCatId[ref.name], title: e.description || null,
         amount: e.total, currency: 'EUR', rate: 1, amount_eur: e.total,
-        payer_id: memberOf[e.paid_by], split_mode: 'amount',
-        splits: Object.fromEntries(Object.entries(e.shares).map(([n, v]) => [memberOf[n], v])),
+        payer_id: memberOf[e.paid_by], split_mode: isEqual(e) ? 'equal' : 'amount',
+        splits: Object.fromEntries(Object.entries(e.shares).map(([n, v]) => [memberOf[n], isEqual(e) ? null : v])),
         date: e.date, recur: null, recur_parent: null,
       }));
       const bad = rows.filter((r) => !r.payer_id || !r.category_id);
       if (bad.length) throw new Error(`${bad.length} Einträge ohne Zahler oder Kategorie.`);
-      await store.bulkSave('expenses', rows, (done, all) => { btn.textContent = `Importiere … ${done}/${all}`; });
+      await store.bulkSave('expenses', [...rows, ...p.fixes], (done, all) => { btn.textContent = `Importiere … ${done}/${all}`; });
       closeSheet();
-      toast(`${rows.length} Einträge importiert ✓`);
+      toast(rows.length ? `${rows.length} Einträge importiert ✓` : `${p.fixes.length} Einträge korrigiert ✓`);
     };
 
     q('#tc-area').onchange = (ev) => { st.area = ev.target.value; if (st.data) defaults(); renderPlan(); };
@@ -879,7 +911,7 @@ const actions = {
   filter: (el) => { ui[el.dataset.k] = el.dataset.v; render(); },
   'new-expense': () => openExpense(null),
   'edit-expense': (el) => openExpense(el.dataset.id),
-  settle: (el) => openSettle(el.dataset.from, el.dataset.to, Number(el.dataset.cents) || 0),
+  settle: (el) => openSettle(el.dataset.from, el.dataset.to, Number(el.dataset.cents) || 0, ui.balArea),
   'del-settlement': (el) => store.remove('settlements', el.dataset.id).then(() => toast('Gelöscht')),
   'stat-mode': (el) => { ui.statMode = el.dataset.v; render(); },
   'stat-area': (el) => { ui.statArea = el.dataset.v; render(); },
