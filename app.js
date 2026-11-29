@@ -5,7 +5,7 @@ import { readTricount, splitCategory, similarName, KEYWORD_RULES } from './trico
 
 const store = new Store();
 const ui = {
-  view: localStorage.getItem('hk-view') || 'expenses',
+  view: 'expenses',
   listArea: 'all',
   balArea: 'all',
   statArea: 'all',
@@ -491,14 +491,40 @@ function viewSettings(c) {
 }
 
 // ---------- Sheets ----------
-function openSheet(title, body, onMount) {
+// ---------- Zurück-Taste: Sheet schließen → zurück zu „Ausgaben“ → App verlassen ----------
+function navTo(v) {
+  if (v === ui.view) { window.scrollTo(0, 0); return; }
+  if (v === 'expenses') {
+    if (history.state?.v) { history.back(); return; } // popstate setzt die Ansicht
+  } else if (history.state?.v) history.replaceState({ v }, '');
+  else history.pushState({ v }, '');
+  ui.view = v;
+  window.scrollTo(0, 0);
+  render();
+}
+window.addEventListener('popstate', () => {
+  if ($('#sheet-root').innerHTML) closeSheet(true);
+  const v = history.state?.v || 'expenses';
+  if (v !== ui.view) { ui.view = v; window.scrollTo(0, 0); render(); }
+});
+
+function openSheet(title, body, onMount, opts = {}) {
+  const already = Boolean($('#sheet-root').innerHTML);
   $('#sheet-root').innerHTML = `<div class="backdrop" data-action="close-sheet-bg"><div class="sheet" role="dialog" aria-label="${esc(title)}">
-    <div class="head"><h3>${esc(title)}</h3><button class="iconbtn" data-action="close-sheet" aria-label="Schließen">✕</button></div>
+    <div class="head"><h3>${esc(title)}</h3>${opts.save ? '<button class="btn sm primary" id="sheet-save">Speichern</button>' : ''}<button class="iconbtn" data-action="close-sheet" aria-label="Schließen">✕</button></div>
     <div class="sheet-body">${body}</div></div></div>`;
   document.body.style.overflow = 'hidden';
-  onMount?.($('#sheet-root .sheet'));
+  if (!already) history.pushState({ ...(history.state || {}), sheet: true }, '');
+  const sheet = $('#sheet-root .sheet');
+  if (opts.save) sheet.querySelector('#sheet-save').onclick = () => sheet.querySelector('.sheet-body form')?.requestSubmit();
+  onMount?.(sheet);
 }
-function closeSheet() { $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; }
+function closeSheet(fromHistory = false) {
+  if (!$('#sheet-root').innerHTML) return;
+  $('#sheet-root').innerHTML = '';
+  document.body.style.overflow = '';
+  if (!fromHistory && history.state?.sheet) history.back();
+}
 
 const EMOJIS = '🛒🍎🥖🧀☕🍺🍷🍽️🍕🏠🔑💡🔥💧📶📱💻🔌🔋🛋️🛏️🪑🧺🧽🧴🪥💊🩺🏋️🚴🧘⚽🎾🏊🎬🎮🎵📚🎁👕👟✂️🐶🐱🌱🚐🚌🚗⛽🅿️🛣️🛠️🔧🪚🔩🧰🪛🏕️⛺🗺️🧭🚿🚻🌊⛰️🏖️✈️🚆⛴️🏨🎫🧾💳🏦📦🧸👶🎓🏥💼🎉❤️⭐'.match(/\p{Extended_Pictographic}(️)?(‍\p{Extended_Pictographic}️?)*/gu);
 
@@ -549,6 +575,11 @@ function openExpense(id) {
   if (!e && draft.category_id) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
   const parent = e?.recur_parent ? c.d.expenses.find((x) => x.id === e.recur_parent) : null;
 
+  // meistgenutzte Kategorien (nach Anzahl Einträgen)
+  const useCount = new Map();
+  for (const x of c.exps) useCount.set(x.category_id, (useCount.get(x.category_id) || 0) + 1);
+  const topCats = c.visCats.filter((k) => useCount.get(k.id)).sort((a, b) => useCount.get(b.id) - useCount.get(a.id)).slice(0, 10);
+
   const catGrid = () => c.visAreas.map((a) => {
     const cats = c.visCats.filter((k) => k.area_id === a.id);
     if (!cats.length) return '';
@@ -557,6 +588,7 @@ function openExpense(id) {
 
   const body = `
   <form id="exp-form" class="stack" autocomplete="off">
+    ${topCats.length ? `<div><label class="f">Häufig</label><div class="topcats">${topCats.map((k) => { const a = c.areaById.get(k.area_id); return `<button type="button" class="topcat ${k.id === draft.category_id ? 'on' : ''}" data-cat="${k.id}" title="${esc(k.name)}"><span class="e">${esc(k.emoji)}</span><span class="a">${esc(a?.emoji || '')} ${esc(a?.name || '')}</span></button>`; }).join('')}</div></div>` : ''}
     ${e ? '' : '<button type="button" class="btn sm ghost" id="x-transfer" style="align-self:flex-start">🤝 Stattdessen Geldtransfer eintragen</button>'}
     ${parent ? `<div class="card small" style="margin:0">🔁 Teil der Wiederholung „${esc(parent.title || c.catById.get(parent.category_id)?.name || '')}“ (${recurLabel(parent.recur)}). Änderungen gelten nur für diesen Termin. <button type="button" class="btn sm" data-open="${parent.id}">Vorlage bearbeiten</button></div>` : ''}
     <div>
@@ -686,14 +718,14 @@ function openExpense(id) {
     q('#x-date').onchange = (ev) => (draft.date = ev.target.value);
     q('#x-spread').onchange = (ev) => (draft.spread = Number(ev.target.value) || 1);
     q('#x-payer').onchange = (ev) => { draft.payer_id = ev.target.value; };
-    q('#x-cats').onclick = (ev) => {
+    q('#exp-form').addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-cat]');
       if (!b) return;
       draft.category_id = b.dataset.cat;
-      el.querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('on', x === b));
+      el.querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('on', x.dataset.cat === b.dataset.cat));
       if (!draft.touched) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
       renderPayer(); renderSplit();
-    };
+    });
     q('#x-mode').onclick = (ev) => { const b = ev.target.closest('[data-mode]'); if (!b) return; draft.split_mode = b.dataset.mode; draft.values = {}; renderSplit(); };
     if (q('#x-transfer')) q('#x-transfer').onclick = () => openSettle(null, null, 0);
     const pOpen = el.querySelector('[data-open]');
@@ -739,7 +771,7 @@ function openExpense(id) {
         if (row.recur) store.materializeRecurring().catch(fail);
       } catch (err) { q('#x-save').disabled = false; fail(err); }
     };
-  });
+  }, { save: true });
 }
 
 // ---------- Ausgleich ----------
@@ -772,7 +804,7 @@ function openSettle(from, to, cents, area) {
         closeSheet(); toast('Ausgleich eingetragen 🤝');
       } catch (err) { fail(err); }
     };
-  });
+  }, { save: true });
 }
 
 
@@ -1000,7 +1032,7 @@ function armConfirm(btn, fn) {
 
 // ---------- Aktionen ----------
 const actions = {
-  tab: (el) => { ui.view = el.dataset.v; localStorage.setItem('hk-view', ui.view); window.scrollTo(0, 0); render(); },
+  tab: (el) => navTo(el.dataset.v),
   filter: (el) => { ui[el.dataset.k] = el.dataset.v; render(); },
   'new-expense': () => openExpense(null),
   'edit-expense': (el) => openExpense(el.dataset.id),
