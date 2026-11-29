@@ -99,32 +99,66 @@ async function start() {
 store.on(() => render());
 
 // ---------- Anmeldung & erster Haushalt ----------
+// Supabase-Fehlermeldungen verständlich machen
+function authError(err) {
+  const m = String(err?.message || err);
+  if (/rate limit|too many|seconds/i.test(m)) return 'Zu viele E-Mails in kurzer Zeit (Supabase erlaubt nur wenige pro Stunde). Bitte später erneut versuchen oder mit Passwort anmelden.';
+  if (/expired|invalid/i.test(m) && /token|otp|code/i.test(m)) return 'Der Code ist falsch oder abgelaufen. Bitte den neuesten Code aus der letzten E-Mail nehmen.';
+  if (/invalid login credentials/i.test(m)) return 'E-Mail oder Passwort stimmt nicht.';
+  if (/email not confirmed/i.test(m)) return 'Die E-Mail-Adresse ist noch nicht bestätigt.';
+  if (/signups? not allowed|disabled/i.test(m)) return 'Neue Anmeldungen sind im Supabase-Projekt ausgeschaltet.';
+  return m;
+}
+
 function renderLogin() {
+  const mode = sessionStorage.getItem('hk-login-mode') || 'mail';
   $('#app').innerHTML = `
   <div class="shell"><div class="center"><div style="width:100%;max-width:380px" class="stack">
     <div style="font-size:48px">🧾</div>
     <h1 style="margin:0">Haushaltskasse</h1>
-    <p class="muted">Melde dich mit deiner E-Mail an. Du bekommst einen Link und einen Code.</p>
     ${localStorage.getItem('hk-pending-invite') ? '<p class="card">📨 Du wurdest eingeladen. Nach der Anmeldung bist du automatisch dabei.</p>' : ''}
+    <div class="seg"><button data-mode="mail" class="${mode === 'mail' ? 'on' : ''}">Code per E-Mail</button><button data-mode="pw" class="${mode === 'pw' ? 'on' : ''}">Mit Passwort</button></div>
+    ${mode === 'mail' ? `
     <form id="login-form" class="stack">
       <input type="email" id="login-email" placeholder="deine@email.de" required autocomplete="email" value="${esc(localStorage.getItem('hk-email') || '')}">
-      <button class="btn primary block">Anmeldelink senden</button>
+      <button class="btn primary block">Code senden</button>
     </form>
     <form id="code-form" class="stack hidden">
-      <p class="muted small">E-Mail verschickt. Klicke auf den Link oder gib den Code aus der E-Mail ein:</p>
+      <p class="muted small" style="margin:0">E-Mail verschickt. Gib den Code aus der E-Mail ein (oder tippe auf den Link darin):</p>
       <input id="login-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code" maxlength="10">
       <button class="btn primary block">Anmelden</button>
-    </form>
+    </form>` : `
+    <form id="pw-form" class="stack">
+      <input type="email" id="pw-email" placeholder="deine@email.de" required autocomplete="email" value="${esc(localStorage.getItem('hk-email') || '')}">
+      <input type="password" id="pw-pass" placeholder="Passwort" required autocomplete="current-password">
+      <button class="btn primary block">Anmelden</button>
+      <p class="muted small" style="margin:0">Ein Passwort legst du nach der ersten Anmeldung unter Einstellungen fest.</p>
+    </form>`}
+    <div class="err" id="login-err"></div>
   </div></div></div>`;
+  const showErr = (err) => { console.error(err); $('#login-err').textContent = authError(err); };
+  document.querySelectorAll('.seg [data-mode]').forEach((b) => (b.onclick = () => { sessionStorage.setItem('hk-login-mode', b.dataset.mode); renderLogin(); }));
+  if (mode === 'pw') {
+    $('#pw-form').onsubmit = async (e) => {
+      e.preventDefault();
+      $('#login-err').textContent = '';
+      const email = $('#pw-email').value.trim();
+      localStorage.setItem('hk-email', email);
+      try { await store.adapter.loginPassword(email, $('#pw-pass').value); await startOnce(); } catch (err) { showErr(err); }
+    };
+    return;
+  }
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
+    $('#login-err').textContent = '';
     const email = $('#login-email').value.trim();
     localStorage.setItem('hk-email', email);
-    try { await store.adapter.sendLogin(email); $('#code-form').classList.remove('hidden'); $('#login-code').focus(); } catch (err) { fail(err); }
+    try { await store.adapter.sendLogin(email); $('#code-form').classList.remove('hidden'); $('#login-code').focus(); } catch (err) { showErr(err); }
   };
   $('#code-form').onsubmit = async (e) => {
     e.preventDefault();
-    try { await store.adapter.verifyCode(localStorage.getItem('hk-email'), $('#login-code').value.trim()); await startOnce(); } catch (err) { fail(err); }
+    $('#login-err').textContent = '';
+    try { await store.adapter.verifyCode(localStorage.getItem('hk-email'), $('#login-code').value.trim()); await startOnce(); } catch (err) { showErr(err); }
   };
 }
 
@@ -430,7 +464,7 @@ function viewSettings(c) {
       <button class="btn sm" data-action="tricount">📥 Tricount-Import (CSV)</button>
       <button class="btn sm" data-action="export">⬇️ Export (JSON)</button>
       <label class="btn sm" style="display:inline-flex;align-items:center">⬆️ Import<input type="file" accept="application/json,.json" data-change="import" hidden></label>
-      ${cloud ? '<button class="btn sm ghost" data-action="logout">Abmelden</button>' : ''}
+      ${cloud ? '<button class="btn sm" data-action="set-password">🔑 Passwort festlegen</button><button class="btn sm ghost" data-action="logout">Abmelden</button>' : ''}
     </div>
     <p class="small muted" style="margin:0">Wechselkurse: EZB über frankfurter.dev, für weitere Währungen open.er-api.com. Der Kurs wird beim Eintragen gespeichert.</p>
   </div></div>`;
@@ -1011,6 +1045,16 @@ const actions = {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
+  'set-password': () => openSheet('Passwort festlegen', `<form id="pw-set" class="stack">
+      <p class="muted small" style="margin:0">Damit kannst du dich künftig ohne E-Mail-Code anmelden.</p>
+      <input type="password" id="pw-new" placeholder="Neues Passwort (mind. 6 Zeichen)" minlength="6" required autocomplete="new-password">
+      <div class="err" id="pw-err"></div>
+      <button class="btn primary block">Speichern</button></form>`, (el) => {
+    el.querySelector('#pw-set').onsubmit = async (ev) => {
+      ev.preventDefault();
+      try { await store.adapter.setPassword(el.querySelector('#pw-new').value); closeSheet(); toast('Passwort gespeichert ✓'); } catch (err) { el.querySelector('#pw-err').textContent = authError(err); }
+    };
+  }),
   logout: async () => { await store.adapter.logout(); location.reload(); },
 };
 

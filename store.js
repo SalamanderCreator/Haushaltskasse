@@ -104,6 +104,15 @@ class CloudAdapter {
     if (error) throw error;
     this.user = data.user;
   }
+  async loginPassword(email, password) {
+    const { data, error } = await this.sb.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    this.user = data.user;
+  }
+  async setPassword(password) {
+    const { error } = await this.sb.auth.updateUser({ password });
+    if (error) throw error;
+  }
   async logout() { await this.sb.auth.signOut(); this.user = null; }
   check({ data, error }) { if (error) throw new Error(error.message); return data; }
   async listHouseholds() { return this.check(await this.sb.from('households').select('id,name').order('created_at')); }
