@@ -724,7 +724,7 @@ const isEqual = (e) => {
   return v.length > 1 && Math.max(...v) - Math.min(...v) <= 0.011 && Math.abs(v.reduce((a, b) => a + b, 0) - e.total) < 0.005;
 };
 function openTricountImport() {
-  const st = { data: null, area: null, persons: {}, cats: {}, keywords: true, fileName: '' };
+  const st = { data: null, area: null, persons: {}, cats: {}, keywords: true, fileName: '', transfers: {} };
   const c0 = ctx();
   st.area = c0.visAreas[0]?.id;
   openSheet('Tricount-Import', `<div class="stack">
@@ -745,6 +745,11 @@ function openTricountImport() {
         const [name] = splitCategory(raw);
         st.cats[raw] = areaCats.find((k) => similarName(k.name, name))?.id || 'new';
       }
+    };
+
+    const transferPairs = () => {
+      const names = Object.keys(st.persons);
+      return names.flatMap((a) => names.filter((b) => b !== a).map((b) => [a, b]));
     };
 
     // Alles berechnen, ohne zu speichern
@@ -796,7 +801,21 @@ function openTricountImport() {
         for (const [p, v] of Object.entries(e.shares)) bal[p] = (bal[p] || 0) - (isEqual(e) ? (e.total * 100) / n : toCents(v));
       }
       for (const k of Object.keys(bal)) bal[k] = Math.sign(bal[k]) * Math.round(Math.abs(bal[k]));
-      return { rows, fixes, dupes, zero, byKeyword, newCats, bal };
+      // Transfers (mit Notiz „Tricount“, damit ein zweiter Import sie erkennt)
+      const transfers = [];
+      let trDupes = 0;
+      const lastDate = st.data.entries.reduce((m, e) => (e.date > m ? e.date : m), '0000');
+      for (const [a, b] of transferPairs()) {
+        const amt = parseNum(st.transfers[a + '|' + b]);
+        if (!(amt > 0)) continue;
+        const from = st.persons[a], to = st.persons[b];
+        const known = from !== 'new' && to !== 'new' && c.d.settlements.some((x) => x.area_id === st.area && x.from_id === from && x.to_id === to && Math.abs(Number(x.amount_eur) - amt) < 0.005 && x.note === 'Tricount');
+        if (known) { trDupes++; continue; }
+        transfers.push({ a, b, amt, date: lastDate });
+        bal[a] = (bal[a] || 0) + toCents(amt);
+        bal[b] = (bal[b] || 0) - toCents(amt);
+      }
+      return { rows, fixes, dupes, zero, byKeyword, newCats, bal, transfers, trDupes };
     };
 
     const renderPlan = () => {
@@ -820,19 +839,26 @@ function openTricountImport() {
           }).join('')}
           <label class="row small" style="margin-top:8px"><input type="checkbox" id="tc-kw" ${st.keywords ? 'checked' : ''}> Einträge ohne Kategorie nach Stichwort zuordnen (z. B. Lidl → Lebensmittel, Tanken → Tanken)</label>
         </div>
+        <div class="card" style="margin:0 0 12px"><h2>Geldtransfers aus Tricount</h2>
+          <p class="muted small" style="margin:-4px 0 8px">Tricount exportiert Transfers nicht. Trage hier ein, wie viel insgesamt in jede Richtung überwiesen wurde (steht in der Tricount-Übersicht je Person). Leer lassen, wenn es keine gab.</p>
+          ${transferPairs().map(([a, b]) => `<div class="row" style="margin-bottom:6px"><span class="grow small">${esc(a)} → ${esc(b)}</span>
+            <input data-tr="${esc(a)}|${esc(b)}" inputmode="decimal" placeholder="0,00 €" style="width:120px" value="${esc(st.transfers[a + '|' + b] || '')}"></div>`).join('')}
+          ${p.trDupes ? `<p class="muted small" style="margin:4px 0 0">${p.trDupes} Transfers sind schon eingetragen und werden übersprungen.</p>` : ''}
+        </div>
         <div class="card" style="margin:0 0 12px"><h2>Vorschau</h2>
           <p style="margin:0 0 6px"><b>${p.rows.length}</b> Einträge werden importiert${p.byKeyword ? `, davon ${p.byKeyword} per Stichwort einsortiert` : ''}.</p>
           ${p.dupes ? `<p class="muted small" style="margin:0 0 6px">${p.dupes} sind schon vorhanden und werden übersprungen.</p>` : ''}
           ${p.fixes.length ? `<p class="small" style="margin:0 0 6px">${p.fixes.length} schon importierte Einträge werden auf exakt halbe Anteile korrigiert (wie in Tricount, behebt Cent-Abweichungen).</p>` : ''}
           ${p.zero ? `<p class="muted small" style="margin:0 0 6px">${p.zero} Einträge mit 0 € werden übersprungen.</p>` : ''}
           ${p.newCats.size ? `<p class="muted small" style="margin:0 0 6px">Neue Kategorien: ${[...p.newCats].map(([n, e]) => esc(e + ' ' + n)).join(', ')}</p>` : ''}
-          ${Object.keys(p.bal).length ? `<p class="small" style="margin:8px 0 0">Saldo aus dieser Datei (sollte zu Tricount passen): ${Object.entries(p.bal).map(([n, v]) => `<b>${esc(n)}</b> <span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${fmtC(v)}</span>`).join(' · ')}</p>` : ''}
+          ${Object.keys(p.bal).length ? `<p class="small" style="margin:8px 0 0">Saldo nach dem Import (sollte zu Tricount passen): ${Object.entries(p.bal).map(([n, v]) => `<b>${esc(n)}</b> <span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${fmtC(v)}</span>`).join(' · ')}</p>` : ''}
         </div>
         <div class="err" id="tc-err"></div>
-        <button class="btn primary block" id="tc-go" ${p.rows.length || p.fixes.length ? '' : 'disabled'}>${p.rows.length ? `${p.rows.length} Einträge importieren` : `${p.fixes.length} Einträge korrigieren`}</button>`;
+        <button class="btn primary block" id="tc-go" ${p.rows.length || p.fixes.length || p.transfers.length ? '' : 'disabled'}>${p.rows.length ? `${p.rows.length} Einträge importieren` : p.fixes.length ? `${p.fixes.length} Einträge korrigieren` : 'Übernehmen'}${p.transfers.length ? ` + ${p.transfers.length} Transfer${p.transfers.length > 1 ? 's' : ''}` : ''}</button>`;
       box.querySelectorAll('[data-person]').forEach((s) => (s.onchange = () => { st.persons[s.dataset.person] = s.value; renderPlan(); }));
       box.querySelectorAll('[data-cat]').forEach((s) => (s.onchange = () => { st.cats[s.dataset.cat] = s.value; renderPlan(); }));
       q('#tc-kw').onchange = (ev) => { st.keywords = ev.target.checked; renderPlan(); };
+      box.querySelectorAll('[data-tr]').forEach((inp) => (inp.onchange = () => { st.transfers[inp.dataset.tr] = inp.value.trim(); renderPlan(); }));
       q('#tc-go').onclick = () => run().catch((err) => { q('#tc-go').disabled = false; q('#tc-go').textContent = 'Erneut versuchen'; fail(err); });
     };
 
@@ -869,9 +895,12 @@ function openTricountImport() {
       }));
       const bad = rows.filter((r) => !r.payer_id || !r.category_id);
       if (bad.length) throw new Error(`${bad.length} Einträge ohne Zahler oder Kategorie.`);
-      await store.bulkSave('expenses', [...rows, ...p.fixes], (done, all) => { btn.textContent = `Importiere … ${done}/${all}`; });
+      if (rows.length || p.fixes.length) await store.bulkSave('expenses', [...rows, ...p.fixes], (done, all) => { btn.textContent = `Importiere … ${done}/${all}`; });
+      for (const t of p.transfers) {
+        await store.save('settlements', { from_id: memberOf[t.a], to_id: memberOf[t.b], amount_eur: Math.round(t.amt * 100) / 100, area_id: st.area, date: t.date, note: 'Tricount' });
+      }
       closeSheet();
-      toast(rows.length ? `${rows.length} Einträge importiert ✓` : `${p.fixes.length} Einträge korrigiert ✓`);
+      toast([rows.length && `${rows.length} Einträge importiert`, p.fixes.length && `${p.fixes.length} korrigiert`, p.transfers.length && `${p.transfers.length} Transfers eingetragen`].filter(Boolean).join(', ') + ' ✓');
     };
 
     q('#tc-area').onchange = (ev) => { st.area = ev.target.value; if (st.data) defaults(); renderPlan(); };
