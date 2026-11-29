@@ -1,0 +1,834 @@
+import { Store, uid, cloudConfigured } from './store.js';
+import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel } from './calc.js';
+import { getRate, CURRENCIES } from './fx.js';
+
+const store = new Store();
+const ui = {
+  view: localStorage.getItem('hk-view') || 'expenses',
+  listArea: 'all',
+  balArea: 'all',
+  statArea: 'all',
+  statPeriod: 'month0',
+  statMode: 'total',
+};
+
+// ---------- Hilfen ----------
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf = new Map();
+const fmt = (v, cur = 'EUR') => {
+  if (!nf.has(cur)) { try { nf.set(cur, new Intl.NumberFormat('de-DE', { style: 'currency', currency: cur })); } catch { nf.set(cur, { format: (x) => x.toFixed(2) + ' ' + cur }); } }
+  return nf.get(cur).format(v);
+};
+const fmtC = (c) => fmt(c / 100);
+const numStr = (v, d = 2) => (Math.round(v * 10 ** d) / 10 ** d).toString().replace('.', ',');
+const today = () => isoDate(new Date());
+const fmtDay = (iso) => new Date(iso + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long', year: iso.slice(0, 4) === today().slice(0, 4) ? undefined : 'numeric' });
+const monthName = (ym) => new Date(ym + '-15T12:00').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+const monthShort = (ym) => new Date(ym + '-15T12:00').toLocaleDateString('de-DE', { month: 'short' });
+
+let toastT;
+function toast(msg, isErr = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'show' + (isErr ? ' err' : '');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => (t.className = ''), isErr ? 4500 : 2200);
+}
+const fail = (e) => { console.error(e); toast(e?.message || String(e), true); };
+
+/** Abgeleitete Daten für die Anzeige. */
+function ctx() {
+  const d = store.data;
+  const me = store.me;
+  const areaById = new Map(d.areas.map((a) => [a.id, a]));
+  const catById = new Map(d.categories.map((c) => [c.id, c]));
+  const memById = new Map(d.members.map((m) => [m.id, m]));
+  const visAreas = store.isAdmin ? d.areas : d.areas.filter((a) => me?.area_ids?.includes(a.id));
+  const visAreaIds = new Set(visAreas.map((a) => a.id));
+  const visCats = d.categories.filter((c) => visAreaIds.has(c.area_id));
+  const areaOf = (e) => catById.get(e.category_id)?.area_id;
+  const exps = d.expenses.filter((e) => visAreaIds.has(areaOf(e)));
+  const t = today();
+  return {
+    d, me, areaById, catById, memById, visAreas, visAreaIds, visCats, areaOf, exps,
+    past: exps.filter((e) => e.date <= t),
+    future: exps.filter((e) => e.date > t),
+    name: (id) => (memById.get(id)?.name || 'Unbekannt') + (id === me?.id ? ' (ich)' : ''),
+    areaMembers: (areaId) => d.members.filter((m) => (m.area_ids || []).includes(areaId)),
+  };
+}
+
+// ---------- Start ----------
+async function boot() {
+  const inv = location.hash.match(/invite=([a-f0-9]+)/);
+  if (inv) { localStorage.setItem('hk-pending-invite', inv[1]); history.replaceState(null, '', location.pathname); }
+  try {
+    const { user } = await store.init();
+    if (store.mode === 'cloud') {
+      store.adapter.onAuth((u) => { if (u && !store.hid) start().catch(fail); if (!u) renderLogin(); });
+      if (!user) return renderLogin();
+    }
+    await start();
+  } catch (e) {
+    console.error(e);
+    $('#app').innerHTML = `<div class="center"><div><p><b>Die App konnte nicht starten.</b></p><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Neu laden</button></div></div>`;
+  }
+}
+
+async function start() {
+  const code = localStorage.getItem('hk-pending-invite');
+  if (code && store.mode === 'cloud') {
+    try {
+      const hid = await store.adapter.claimInvite(code);
+      localStorage.setItem('hk-last-household', hid);
+      toast('Einladung angenommen 🎉');
+    } catch (e) { fail(e); }
+    localStorage.removeItem('hk-pending-invite');
+  }
+  const hs = await store.refreshHouseholds();
+  if (!hs.length) return renderOnboarding();
+  const last = localStorage.getItem('hk-last-household');
+  await store.open(hs.some((h) => h.id === last) ? last : hs[0].id);
+}
+
+store.on(() => render());
+
+// ---------- Anmeldung & erster Haushalt ----------
+function renderLogin() {
+  $('#app').innerHTML = `
+  <div class="shell"><div class="center"><div style="width:100%;max-width:380px" class="stack">
+    <div style="font-size:48px">🧾</div>
+    <h1 style="margin:0">Haushaltskasse</h1>
+    <p class="muted">Melde dich mit deiner E-Mail an. Du bekommst einen Link und einen Code.</p>
+    ${localStorage.getItem('hk-pending-invite') ? '<p class="card">📨 Du wurdest eingeladen. Nach der Anmeldung bist du automatisch dabei.</p>' : ''}
+    <form id="login-form" class="stack">
+      <input type="email" id="login-email" placeholder="deine@email.de" required autocomplete="email" value="${esc(localStorage.getItem('hk-email') || '')}">
+      <button class="btn primary block">Anmeldelink senden</button>
+    </form>
+    <form id="code-form" class="stack hidden">
+      <p class="muted small">E-Mail verschickt. Klicke auf den Link oder gib den Code aus der E-Mail ein:</p>
+      <input id="login-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code" maxlength="10">
+      <button class="btn primary block">Anmelden</button>
+    </form>
+  </div></div></div>`;
+  $('#login-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const email = $('#login-email').value.trim();
+    localStorage.setItem('hk-email', email);
+    try { await store.adapter.sendLogin(email); $('#code-form').classList.remove('hidden'); $('#login-code').focus(); } catch (err) { fail(err); }
+  };
+  $('#code-form').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await store.adapter.verifyCode(localStorage.getItem('hk-email'), $('#login-code').value.trim()); await start(); } catch (err) { fail(err); }
+  };
+}
+
+function householdForm(first) {
+  return `
+  <form id="hh-form" class="stack">
+    <div><label class="f">Name des Haushalts</label><input id="hh-name" value="${first ? 'Unser Haushalt' : ''}" required></div>
+    <div><label class="f">Dein Name</label><input id="hh-me" value="${esc(store.me?.name || localStorage.getItem('hk-myname') || '')}" required placeholder="z. B. Marisa"></div>
+    <label class="row small"><input type="checkbox" id="hh-defaults" checked> Beispiel-Bereiche anlegen (Allgemein, Camper, Vanlife)</label>
+    <button class="btn primary block">Haushalt anlegen</button>
+  </form>`;
+}
+async function submitHousehold(e) {
+  e.preventDefault();
+  const name = $('#hh-name').value.trim(), me = $('#hh-me').value.trim();
+  if (!name || !me) return;
+  localStorage.setItem('hk-myname', me);
+  try { await store.createHousehold(name, me, $('#hh-defaults').checked); closeSheet(); ui.view = 'expenses'; render(); } catch (err) { fail(err); }
+}
+function renderOnboarding() {
+  $('#app').innerHTML = `
+  <div class="shell"><div class="center"><div style="width:100%;max-width:400px" class="stack">
+    <div style="font-size:48px">🧾</div>
+    <h1 style="margin:0">Willkommen!</h1>
+    <p class="muted">Lege deinen Haushalt an. Andere Personen kannst du danach zu einzelnen Bereichen einladen.</p>
+    ${store.mode === 'cloud' ? '<p class="muted small">Wurdest du eingeladen? Öffne einfach den Einladungslink.</p>' : ''}
+    ${householdForm(true)}
+    ${store.mode === 'local' ? '<p class="muted small">Hinweis: Ohne Sync-Einrichtung werden die Daten nur auf diesem Gerät gespeichert.</p>' : ''}
+  </div></div></div>`;
+  $('#hh-form').onsubmit = submitHousehold;
+}
+
+// ---------- Hauptansicht ----------
+function render() {
+  if (!store.hid) return;
+  const c = ctx();
+  const views = { expenses: viewExpenses, balances: viewBalances, stats: viewStats, settings: viewSettings };
+  const v = views[ui.view] ? ui.view : 'expenses';
+  const scroll = window.scrollY;
+  const tab = (id, ico, label) => `<button data-action="tab" data-v="${id}" class="${v === id ? 'on' : ''}"><span class="ico">${ico}</span>${label}</button>`;
+  $('#app').innerHTML = `
+    <div class="shell">
+      <header class="top">
+        <h1>${esc(store.household?.name || 'Haushalt')}</h1>
+        ${store.households.length > 1 ? `<select data-change="switch-household" style="width:auto;max-width:45%">${store.households.map((h) => `<option value="${h.id}" ${h.id === store.hid ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>` : ''}
+      </header>
+      ${views[v](c)}
+    </div>
+    ${v === 'expenses' || v === 'balances' ? '<button class="fab" data-action="new-expense" aria-label="Ausgabe hinzufügen">+</button>' : ''}
+    <nav class="tabs"><div class="inner">
+      ${tab('expenses', '🧾', 'Ausgaben')}${tab('balances', '⚖️', 'Salden')}${tab('stats', '📊', 'Statistik')}${tab('settings', '⚙️', 'Einstellungen')}
+    </div></nav>`;
+  window.scrollTo(0, scroll);
+}
+
+function areaChips(c, current, key) {
+  if (c.visAreas.length < 2) return '';
+  return `<div class="chips">
+    <button class="chip ${current === 'all' ? 'on' : ''}" data-action="filter" data-k="${key}" data-v="all">Alle</button>
+    ${c.visAreas.map((a) => `<button class="chip ${current === a.id ? 'on' : ''}" data-action="filter" data-k="${key}" data-v="${a.id}">${esc(a.emoji)} ${esc(a.name)}</button>`).join('')}
+  </div>`;
+}
+
+function expenseItem(c, e) {
+  const cat = c.catById.get(e.category_id);
+  const shares = computeShares(e);
+  const mine = shares.ok ? shares.shares[c.me?.id] || 0 : 0;
+  const rec = e.recur ? `<span class="tag">🔁 ${recurLabel(e.recur)}</span>` : e.recur_parent ? '<span class="tag">🔁</span>' : '';
+  const foreign = e.currency !== 'EUR' ? `<div class="s">${fmt(Number(e.amount), e.currency)}</div>` : '';
+  return `<button class="item" data-action="edit-expense" data-id="${e.id}">
+    <span class="emo">${esc(cat?.emoji || '❔')}</span>
+    <span class="grow"><div class="t">${esc(e.title || cat?.name || 'Ausgabe')}${rec}</div>
+      <div class="s">${e.payer_id === c.me?.id ? 'Du hast' : esc(c.memById.get(e.payer_id)?.name || 'Unbekannt') + ' hat'} bezahlt${e.title ? ' · ' + esc(cat?.name || '') : ''}</div></span>
+    <span class="amt">${fmt(Number(e.amount_eur))}${foreign}<div class="s">${mine ? 'mein Anteil ' + fmtC(mine) : ''}</div></span>
+  </button>`;
+}
+
+function viewExpenses(c) {
+  const inArea = (e) => ui.listArea === 'all' || c.areaOf(e) === ui.listArea;
+  const list = c.past.filter(inArea).sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  const planned = c.future.filter(inArea).sort((a, b) => a.date.localeCompare(b.date));
+  const bal = computeBalances(c.d.members.map((m) => m.id), c.past, c.d.settlements.filter((s) => !s.area_id || c.visAreaIds.has(s.area_id)));
+  const myBal = bal[c.me?.id] || 0;
+  let html = `<button class="card item" data-action="tab" data-v="balances" style="padding:14px">
+      <span class="grow"><div class="s">Mein Saldo</div><div class="big ${myBal > 0 ? 'pos' : myBal < 0 ? 'neg' : ''}">${myBal > 0 ? '+' : ''}${fmtC(myBal)}</div>
+      <div class="s">${myBal > 0 ? 'Du bekommst Geld zurück' : myBal < 0 ? 'Du schuldest anderen Geld' : 'Alles ausgeglichen'}</div></span>
+      <span class="muted">›</span></button>`;
+  html += areaChips(c, ui.listArea, 'listArea');
+  if (!list.length && !planned.length) {
+    html += `<div class="card center" style="min-height:200px"><div><div style="font-size:40px">🪙</div><p>Noch keine Ausgaben.</p><button class="btn primary" data-action="new-expense">Erste Ausgabe eintragen</button></div></div>`;
+    return html;
+  }
+  if (planned.length) {
+    html += `<div class="day">Geplant</div><div class="card" style="padding:4px 14px">${planned.map((e) => expenseItem(c, e)).join('')}</div>`;
+  }
+  let lastMonth = null, lastDay = null, open = false;
+  for (const e of list) {
+    const ym = e.date.slice(0, 7);
+    if (ym !== lastMonth) {
+      if (open) html += '</div>';
+      const sum = list.filter((x) => x.date.startsWith(ym)).reduce((s, x) => s + toCents(x.amount_eur), 0);
+      html += `<div class="day row" style="font-size:15px;color:var(--text)"><span class="grow">${monthName(ym)}</span><span class="muted small">${fmtC(sum)}</span></div>`;
+      lastMonth = ym; lastDay = null; open = false;
+    }
+    if (e.date !== lastDay) {
+      if (open) html += '</div>';
+      html += `<div class="day">${fmtDay(e.date)}</div><div class="card" style="padding:4px 14px">`;
+      lastDay = e.date; open = true;
+    }
+    html += expenseItem(c, e);
+  }
+  if (open) html += '</div>';
+  return html;
+}
+
+// ---------- Salden ----------
+function balanceData(c, areaId) {
+  const exps = c.past.filter((e) => areaId === 'all' || c.areaOf(e) === areaId);
+  const sets = c.d.settlements.filter((s) => (areaId === 'all' ? !s.area_id || c.visAreaIds.has(s.area_id) : s.area_id === areaId));
+  const ids = areaId === 'all' ? c.d.members.map((m) => m.id) : c.areaMembers(areaId).map((m) => m.id);
+  const bal = computeBalances(ids, exps, sets);
+  return { bal, sets, transfers: suggestTransfers(bal) };
+}
+
+function viewBalances(c) {
+  const { bal, sets, transfers } = balanceData(c, ui.balArea);
+  const entries = Object.entries(bal).filter(([id, v]) => v !== 0 || c.memById.has(id));
+  const max = Math.max(1, ...entries.map(([, v]) => Math.abs(v)));
+  let html = areaChips(c, ui.balArea, 'balArea');
+  html += `<div class="card"><h2>Salden${ui.balArea !== 'all' ? ' · ' + esc(c.areaById.get(ui.balArea)?.name) : ''}</h2>
+    ${entries.map(([id, v]) => `<div class="balrow">
+      <div style="width:34%" class="grow">${esc(c.name(id))}</div>
+      <div class="center-bar"><div>${v < 0 ? `<div class="bar neg" style="width:${(Math.abs(v) / max) * 100}%"></div>` : ''}</div><div>${v > 0 ? `<div class="bar pos" style="width:${(v / max) * 100}%"></div>` : ''}</div></div>
+      <div class="amt ${v > 0 ? 'pos' : v < 0 ? 'neg' : 'muted'}" style="width:92px">${v > 0 ? '+' : ''}${fmtC(v)}</div>
+    </div>`).join('') || '<p class="muted">Keine Personen in diesem Bereich.</p>'}
+    <p class="muted small" style="margin:10px 0 0">Plus = bekommt Geld · Minus = schuldet Geld</p></div>`;
+  html += `<div class="card"><h2>So wird ausgeglichen</h2>
+    ${transfers.length ? transfers.map((t) => `<div class="transfer">
+      <div class="grow"><b>${esc(c.name(t.from))}</b> <span class="muted">zahlt an</span> <b>${esc(c.name(t.to))}</b><div class="big" style="font-size:20px">${fmtC(t.cents)}</div></div>
+      <button class="btn sm primary" data-action="settle" data-from="${t.from}" data-to="${t.to}" data-cents="${t.cents}">Ausgleichen</button>
+    </div>`).join('') : '<p class="muted">🎉 Alles ausgeglichen, niemand schuldet etwas.</p>'}
+    <button class="btn sm ghost" style="margin-top:8px" data-action="settle">Andere Zahlung eintragen</button>
+  </div>`;
+  const sorted = [...sets].sort((a, b) => b.date.localeCompare(a.date));
+  if (sorted.length) {
+    html += `<div class="card"><h2>Ausgleichszahlungen</h2><div class="list">${sorted.map((s) => `<div class="item">
+      <span class="emo">🤝</span>
+      <span class="grow"><div class="t">${esc(c.name(s.from_id))} → ${esc(c.name(s.to_id))}</div><div class="s">${fmtDay(s.date)}${s.area_id ? ' · ' + esc(c.areaById.get(s.area_id)?.name || '') : ''}${s.note ? ' · ' + esc(s.note) : ''}</div></span>
+      <span class="amt">${fmt(Number(s.amount_eur))}</span>
+      <button class="iconbtn" data-action="del-settlement" data-id="${s.id}" data-confirm="Löschen?" title="Löschen">🗑️</button>
+    </div>`).join('')}</div></div>`;
+  }
+  return html;
+}
+
+// ---------- Statistik ----------
+function periodRange(p) {
+  const now = new Date();
+  const ym = (d) => isoDate(d).slice(0, 7);
+  if (p === 'all') return [null, null, 'Gesamt'];
+  if (p === 'year0') return [`${now.getFullYear()}-01-01`, `${now.getFullYear()}-12-31`, String(now.getFullYear())];
+  if (p === 'year1') return [`${now.getFullYear() - 1}-01-01`, `${now.getFullYear() - 1}-12-31`, String(now.getFullYear() - 1)];
+  const m = p.startsWith('m:') ? p.slice(2) : ym(new Date(now.getFullYear(), now.getMonth() - Number(p.slice(5) || 0), 1));
+  return [`${m}-01`, `${m}-31`, monthName(m)];
+}
+
+function viewStats(c) {
+  const [from, to] = periodRange(ui.statPeriod);
+  const meId = c.me?.id;
+  const value = (e) => {
+    if (ui.statMode === 'total') return toCents(e.amount_eur);
+    const s = computeShares(e);
+    return s.ok ? s.shares[meId] || 0 : 0;
+  };
+  const base = c.past.filter((e) => ui.statArea === 'all' || c.areaOf(e) === ui.statArea);
+  const inPeriod = base.filter((e) => (!from || e.date >= from) && (!to || e.date <= to));
+  const total = inPeriod.reduce((s, e) => s + value(e), 0);
+
+  const months = [...new Set(c.past.map((e) => e.date.slice(0, 7)))].sort().reverse();
+  const opts = [['month0', 'Dieser Monat'], ['month1', 'Letzter Monat'], ['year0', 'Dieses Jahr'], ['year1', 'Letztes Jahr'], ['all', 'Gesamt'], ...months.map((m) => ['m:' + m, monthName(m)])];
+
+  let html = `<div class="row" style="margin-top:8px">
+      <select data-change="stat-period" class="grow">${opts.map(([k, l]) => `<option value="${k}" ${ui.statPeriod === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <div class="seg" style="flex:none">
+        <button data-action="stat-mode" data-v="total" class="${ui.statMode === 'total' ? 'on' : ''}">Alle</button>
+        <button data-action="stat-mode" data-v="mine" class="${ui.statMode === 'mine' ? 'on' : ''}">Mein Anteil</button>
+      </div></div>`;
+  html += areaChips(c, ui.statArea, 'statArea');
+  html += `<div class="card"><div class="s muted">${ui.statMode === 'total' ? 'Ausgaben gesamt' : 'Mein Anteil'}</div><div class="big">${fmtC(total)}</div><div class="muted small">${inPeriod.length} Einträge</div></div>`;
+
+  const bars = (rows, action) => {
+    const max = Math.max(1, ...rows.map((r) => r.v));
+    return rows.map((r) => `<button class="statrow" ${action ? `data-action="${action}" data-v="${r.id}"` : ''}>
+      <span style="font-size:20px">${esc(r.emoji)}</span><span>${esc(r.label)}</span>
+      <span class="amt">${fmtC(r.v)} <span class="muted small">${total ? Math.round((r.v / total) * 100) : 0} %</span></span>
+      <div class="barwrap"><div class="bar" style="width:${(r.v / max) * 100}%"></div></div></button>`).join('');
+  };
+
+  if (ui.statArea === 'all' && c.visAreas.length > 1) {
+    const rows = c.visAreas.map((a) => ({ id: a.id, emoji: a.emoji, label: a.name, v: inPeriod.filter((e) => c.areaOf(e) === a.id).reduce((s, e) => s + value(e), 0) }))
+      .filter((r) => r.v).sort((a, b) => b.v - a.v);
+    html += `<div class="card"><h2>Nach Bereich</h2>${rows.length ? bars(rows, 'stat-area') : '<p class="muted">Keine Ausgaben im Zeitraum.</p>'}</div>`;
+  }
+  const catRows = c.visCats.filter((k) => ui.statArea === 'all' || k.area_id === ui.statArea)
+    .map((k) => ({ id: k.id, emoji: k.emoji, label: k.name + (ui.statArea === 'all' && c.visAreas.length > 1 ? ` · ${c.areaById.get(k.area_id)?.name || ''}` : ''), v: inPeriod.filter((e) => e.category_id === k.id).reduce((s, e) => s + value(e), 0) }))
+    .filter((r) => r.v).sort((a, b) => b.v - a.v);
+  html += `<div class="card"><h2>Nach Kategorie</h2>${catRows.length ? bars(catRows) : '<p class="muted">Keine Ausgaben im Zeitraum.</p>'}</div>`;
+
+  if (ui.statMode === 'total') {
+    const people = c.d.members.map((m) => {
+      let paid = 0, share = 0;
+      for (const e of inPeriod) { if (e.payer_id === m.id) paid += toCents(e.amount_eur); const s = computeShares(e); if (s.ok) share += s.shares[m.id] || 0; }
+      return { m, paid, share };
+    }).filter((p) => p.paid || p.share);
+    if (people.length) {
+      html += `<div class="card"><h2>Nach Person</h2><div class="list">${people.map((p) => `<div class="item"><span class="grow"><div class="t">${esc(c.name(p.m.id))}</div><div class="s">bezahlt ${fmtC(p.paid)} · Anteil ${fmtC(p.share)}</div></span></div>`).join('')}</div></div>`;
+    }
+  }
+
+  // Verlauf der letzten 12 Monate
+  const now = new Date();
+  const last12 = Array.from({ length: 12 }, (_, i) => isoDate(new Date(now.getFullYear(), now.getMonth() - 11 + i, 1)).slice(0, 7));
+  const perMonth = last12.map((m) => base.filter((e) => e.date.startsWith(m)).reduce((s, e) => s + value(e), 0));
+  const maxM = Math.max(1, ...perMonth);
+  if (perMonth.some(Boolean)) {
+    html += `<div class="card"><h2>Letzte 12 Monate</h2><div class="months">${last12.map((m, i) => `<button class="m" style="border:0;background:none;padding:0" data-action="stat-month" data-v="${m}" title="${monthName(m)}: ${fmtC(perMonth[i])}">
+      <div class="col" style="height:${(perMonth[i] / maxM) * 100}%;${ui.statPeriod === 'm:' + m ? 'background:var(--primary)' : ''}"></div><span class="lbl">${monthShort(m)}</span></button>`).join('')}</div>
+      <p class="muted small" style="margin:8px 0 0">Durchschnitt: ${fmtC(Math.round(perMonth.reduce((a, b) => a + b, 0) / Math.max(1, perMonth.filter(Boolean).length)))} pro Monat</p></div>`;
+  }
+  return html;
+}
+
+// ---------- Einstellungen ----------
+function viewSettings(c) {
+  const admin = store.isAdmin;
+  const cloud = store.mode === 'cloud';
+  const used = (mid) => c.d.expenses.some((e) => e.payer_id === mid || (e.splits && mid in e.splits)) || c.d.settlements.some((s) => s.from_id === mid || s.to_id === mid);
+  let html = '';
+  html += `<div class="card"><h2>Haushalt</h2><div class="stack">
+    <div><label class="f">Name</label><input data-change="hh-name" value="${esc(store.household?.name)}" ${admin ? '' : 'disabled'}></div>
+    ${!cloud ? `<div><label class="f">Ich bin</label><select data-change="set-me">${c.d.members.map((m) => `<option value="${m.id}" ${m.id === c.me?.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+      <p class="muted small" style="margin:4px 0 0">Wer auf diesem Gerät einträgt, ist automatisch der Zahler.</p></div>` : ''}
+    <div class="row wrap"><button class="btn sm" data-action="new-household">+ Weiterer Haushalt</button>
+    ${admin ? '<button class="btn sm danger" data-action="del-household" data-confirm="Wirklich alles löschen?">Haushalt löschen</button>' : cloud ? '<button class="btn sm danger" data-action="leave-household" data-confirm="Wirklich verlassen?">Haushalt verlassen</button>' : ''}</div>
+  </div></div>`;
+
+  // Personen
+  html += `<div class="card"><h2>Personen</h2><p class="muted small" style="margin-top:-4px">Jede Person trägt die Kosten der angehakten Bereiche mit und wird dort automatisch in die Aufteilung genommen.</p>
+  ${c.d.members.map((m) => `<div style="padding:10px 0;border-bottom:1px solid var(--line)">
+      <div class="row">
+        <input class="grow" data-change="member-name" data-id="${m.id}" value="${esc(m.name)}" ${admin ? '' : 'disabled'}>
+        ${cloud && admin ? `<select data-change="member-role" data-id="${m.id}" style="width:auto"><option value="member" ${m.role !== 'admin' ? 'selected' : ''}>Mitglied</option><option value="admin" ${m.role === 'admin' ? 'selected' : ''}>Admin</option></select>` : ''}
+        ${admin && !used(m.id) && m.id !== c.me?.id ? `<button class="iconbtn" data-action="del-member" data-id="${m.id}" data-confirm="Löschen?" title="Entfernen">🗑️</button>` : ''}
+      </div>
+      <div class="chips wrap" style="margin-top:6px">${c.d.areas.map((a) => `<button class="chip ${(m.area_ids || []).includes(a.id) ? 'on' : ''}" data-action="toggle-member-area" data-id="${m.id}" data-area="${a.id}" ${admin ? '' : 'disabled'}>${esc(a.emoji)} ${esc(a.name)}</button>`).join('')}</div>
+      ${cloud ? (m.user_id ? '<div class="muted small">✅ verbunden</div>' : admin ? `<button class="btn sm" style="margin-top:6px" data-action="invite" data-id="${m.id}">📨 Einladungslink</button>` : '<div class="muted small">noch nicht verbunden</div>') : ''}
+    </div>`).join('')}
+  ${admin ? `<form class="row" id="add-member" style="margin-top:10px"><input class="grow" id="new-member" placeholder="Neue Person, z. B. Alex"><button class="btn">Hinzufügen</button></form>` : ''}
+  </div>`;
+
+  // Bereiche & Kategorien
+  html += `<div class="card"><h2>Bereiche & Kategorien</h2>`;
+  for (const a of c.visAreas) {
+    const cats = c.d.categories.filter((k) => k.area_id === a.id);
+    html += `<div style="border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px">
+      <div class="row">
+        <button class="iconbtn" style="background:var(--primary-soft)" data-action="pick-emoji" data-table="areas" data-id="${a.id}" ${admin ? '' : 'disabled'}>${esc(a.emoji)}</button>
+        <input class="grow" style="font-weight:600" data-change="area-name" data-id="${a.id}" value="${esc(a.name)}" ${admin ? '' : 'disabled'}>
+        ${admin ? `<button class="iconbtn" data-action="del-area" data-id="${a.id}" data-confirm="Löschen?" title="Bereich löschen">🗑️</button>` : ''}
+      </div>
+      <div class="muted small" style="margin:4px 0 6px">${c.areaMembers(a.id).map((m) => esc(m.name)).join(', ') || 'Noch keine Personen'}</div>
+      ${cats.map((k) => `<div class="row" style="margin-top:6px">
+        <button class="iconbtn" data-action="pick-emoji" data-table="categories" data-id="${k.id}">${esc(k.emoji)}</button>
+        <input class="grow" data-change="cat-name" data-id="${k.id}" value="${esc(k.name)}">
+        <select data-change="cat-area" data-id="${k.id}" style="width:72px;flex:none;padding:6px" title="Bereich ändern">${c.visAreas.map((x) => `<option value="${x.id}" ${x.id === k.area_id ? 'selected' : ''}>${esc(x.emoji)} ${esc(x.name)}</option>`).join('')}</select>
+        <button class="iconbtn" data-action="del-cat" data-id="${k.id}" data-confirm="Löschen?" title="Kategorie löschen">🗑️</button>
+      </div>`).join('')}
+      <button class="btn sm ghost" style="margin-top:8px" data-action="add-cat" data-area="${a.id}">+ Kategorie</button>
+    </div>`;
+  }
+  if (admin) html += `<button class="btn sm" data-action="add-area">+ Neuer Bereich</button>`;
+  html += `</div>`;
+
+  // Daten
+  html += `<div class="card"><h2>Daten</h2><div class="stack">
+    <p class="small muted" style="margin:0">${cloud ? `☁️ Synchronisiert über alle Geräte. Angemeldet als ${esc(store.adapter.user?.email || '')}.` : '📱 Daten liegen nur auf diesem Gerät (kein Sync eingerichtet). Sichere sie ab und zu per Export.'}</p>
+    <div class="row wrap">
+      <button class="btn sm" data-action="export">⬇️ Export (JSON)</button>
+      <label class="btn sm" style="display:inline-flex;align-items:center">⬆️ Import<input type="file" accept="application/json,.json" data-change="import" hidden></label>
+      ${cloud ? '<button class="btn sm ghost" data-action="logout">Abmelden</button>' : ''}
+    </div>
+    <p class="small muted" style="margin:0">Wechselkurse: EZB über frankfurter.dev, für weitere Währungen open.er-api.com. Der Kurs wird beim Eintragen gespeichert.</p>
+  </div></div>`;
+  return html;
+}
+
+// ---------- Sheets ----------
+function openSheet(title, body, onMount) {
+  $('#sheet-root').innerHTML = `<div class="backdrop" data-action="close-sheet-bg"><div class="sheet" role="dialog" aria-label="${esc(title)}">
+    <div class="head"><h3>${esc(title)}</h3><button class="iconbtn" data-action="close-sheet" aria-label="Schließen">✕</button></div>
+    <div class="sheet-body">${body}</div></div></div>`;
+  document.body.style.overflow = 'hidden';
+  onMount?.($('#sheet-root .sheet'));
+}
+function closeSheet() { $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; }
+
+const EMOJIS = '🛒🍎🥖🧀☕🍺🍷🍽️🍕🏠🔑💡🔥💧📶📱💻🔌🔋🛋️🛏️🪑🧺🧽🧴🪥💊🩺🏋️🚴🧘⚽🎾🏊🎬🎮🎵📚🎁👕👟✂️🐶🐱🌱🚐🚌🚗⛽🅿️🛣️🛠️🔧🪚🔩🧰🪛🏕️⛺🗺️🧭🚿🚻🌊⛰️🏖️✈️🚆⛴️🏨🎫🧾💳🏦📦🧸👶🎓🏥💼🎉❤️⭐'.match(/\p{Extended_Pictographic}(️)?(‍\p{Extended_Pictographic}️?)*/gu);
+
+function emojiPicker(current, onPick) {
+  openSheet('Symbol wählen', `
+    <div class="row" style="margin-bottom:12px"><input id="emoji-own" placeholder="Eigenes Emoji eingeben" value="${esc(current)}" class="grow"><button class="btn primary" id="emoji-ok">OK</button></div>
+    <div class="emojigrid">${EMOJIS.map((e) => `<button data-emoji="${e}">${e}</button>`).join('')}</div>`, (el) => {
+    el.querySelectorAll('[data-emoji]').forEach((b) => (b.onclick = () => { onPick(b.dataset.emoji); closeSheet(); }));
+    el.querySelector('#emoji-ok').onclick = () => { const v = el.querySelector('#emoji-own').value.trim(); if (v) { onPick(v); closeSheet(); } };
+  });
+}
+
+// ---------- Ausgabe erfassen / bearbeiten ----------
+const RECUR_PRESETS = [
+  ['none', 'Einmalig', null],
+  ['m1', 'Monatlich', { every: 1, unit: 'month' }],
+  ['w4', 'Alle 4 Wochen', { every: 4, unit: 'week' }],
+  ['w1', 'Wöchentlich', { every: 1, unit: 'week' }],
+  ['w2', 'Alle 2 Wochen', { every: 2, unit: 'week' }],
+  ['m3', 'Vierteljährlich', { every: 3, unit: 'month' }],
+  ['y1', 'Jährlich', { every: 1, unit: 'year' }],
+  ['custom', 'Eigener Turnus …', null],
+];
+const presetOf = (r) => (!r ? 'none' : RECUR_PRESETS.find(([, , p]) => p && p.every === Number(r.every) && p.unit === r.unit)?.[0] || 'custom');
+
+// Zuletzt gewählte Fremdwährung 24 Stunden lang vorschlagen (praktisch auf Reisen), danach wieder Euro
+function lastCurrency() {
+  try { const v = JSON.parse(localStorage.getItem('hk-last-cur')); if (v && Date.now() - v.at < 24 * 3600 * 1000) return v.cur; } catch { /* egal */ }
+  return 'EUR';
+}
+
+function openExpense(id) {
+  const c = ctx();
+  const e = id ? c.d.expenses.find((x) => x.id === id) : null;
+  if (id && !e) return;
+  const lastCat = localStorage.getItem('hk-last-cat');
+  const draft = e ? {
+    id: e.id, amount: numStr(Number(e.amount)), currency: e.currency, rate: Number(e.rate), rateInfo: '',
+    category_id: e.category_id, title: e.title || '', payer_id: e.payer_id, date: e.date,
+    split_mode: e.split_mode, participants: new Set(Object.keys(e.splits || {})),
+    values: Object.fromEntries(Object.entries(e.splits || {}).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, numStr(Number(v), 4)])),
+    touched: true, recur: e.recur ? { ...e.recur } : null, recur_parent: e.recur_parent,
+  } : {
+    amount: '', currency: lastCurrency(), rate: 1, rateInfo: '',
+    category_id: c.visCats.some((k) => k.id === lastCat) ? lastCat : null, title: '', payer_id: c.me?.id, date: today(),
+    split_mode: 'equal', participants: new Set(), values: {}, touched: false, recur: null,
+  };
+  if (!e && draft.category_id) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
+  const parent = e?.recur_parent ? c.d.expenses.find((x) => x.id === e.recur_parent) : null;
+
+  const catGrid = () => c.visAreas.map((a) => {
+    const cats = c.visCats.filter((k) => k.area_id === a.id);
+    if (!cats.length) return '';
+    return `${c.visAreas.length > 1 ? `<div class="areahead">${esc(a.emoji)} ${esc(a.name)}</div>` : ''}<div class="catgrid">${cats.map((k) => `<button type="button" class="cat ${k.id === draft.category_id ? 'on' : ''}" data-cat="${k.id}"><span class="e">${esc(k.emoji)}</span>${esc(k.name)}</button>`).join('')}</div>`;
+  }).join('') || '<p class="muted">Lege zuerst unter Einstellungen eine Kategorie an.</p>';
+
+  const body = `
+  <form id="exp-form" class="stack" autocomplete="off">
+    ${parent ? `<div class="card small" style="margin:0">🔁 Teil der Wiederholung „${esc(parent.title || c.catById.get(parent.category_id)?.name || '')}“ (${recurLabel(parent.recur)}). Änderungen gelten nur für diesen Termin. <button type="button" class="btn sm" data-open="${parent.id}">Vorlage bearbeiten</button></div>` : ''}
+    <div>
+      <div class="amount-row">
+        <input id="x-amount" inputmode="decimal" placeholder="0,00" value="${esc(draft.amount)}" aria-label="Betrag" required>
+        <select id="x-cur" aria-label="Währung">${CURRENCIES.map(([k, n]) => `<option value="${k}" ${k === draft.currency ? 'selected' : ''} title="${esc(n)}">${k}</option>`).join('')}</select>
+      </div>
+      <div class="conv" id="x-conv"></div>
+      <div id="x-rate-box" class="row hidden small" style="margin-top:4px"><span class="muted">1 <span id="x-cur-l"></span> =</span><input id="x-rate" inputmode="decimal" style="width:120px;min-height:34px;padding:4px 8px"><span class="muted">€</span></div>
+    </div>
+    <div><label class="f">Kategorie</label><div id="x-cats">${catGrid()}</div></div>
+    <div><label class="f">Name (optional)</label><input id="x-title" value="${esc(draft.title)}" placeholder="z. B. Wocheneinkauf"></div>
+    <div class="row">
+      <div class="grow"><label class="f">Bezahlt von</label><select id="x-payer"></select></div>
+      <div style="width:44%"><label class="f">Datum</label><input type="date" id="x-date" value="${draft.date}" required></div>
+    </div>
+    ${parent ? '' : `<div><label class="f">Wiederholung</label>
+      <select id="x-recur">${RECUR_PRESETS.map(([k, l]) => `<option value="${k}" ${presetOf(draft.recur) === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <div id="x-recur-custom" class="row ${presetOf(draft.recur) === 'custom' ? '' : 'hidden'}" style="margin-top:6px"><span>alle</span><input id="x-every" type="number" min="1" style="width:80px" value="${draft.recur?.every || 1}">
+        <select id="x-unit" style="width:auto">${[['day', 'Tage'], ['week', 'Wochen'], ['month', 'Monate'], ['year', 'Jahre']].map(([k, l]) => `<option value="${k}" ${draft.recur?.unit === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div id="x-recur-until" class="row ${draft.recur ? '' : 'hidden'}" style="margin-top:6px"><span class="muted small" style="white-space:nowrap">Endet am (optional)</span><input type="date" id="x-until" value="${draft.recur?.until || ''}"></div>
+      <p id="x-recur-hint" class="muted small ${draft.recur ? '' : 'hidden'}" style="margin:6px 0 0">Ab dem Datum wird die Ausgabe automatisch zu jedem Termin mit denselben Einstellungen eingetragen (bei Fremdwährung zum dann aktuellen Kurs).</p>
+    </div>`}
+    <div>
+      <label class="f">Aufteilung</label>
+      <div class="seg" id="x-mode">
+        <button type="button" data-mode="equal">Gleich</button><button type="button" data-mode="percent">Prozent</button><button type="button" data-mode="amount">Betrag</button>
+      </div>
+      <p class="muted small" id="x-mode-hint" style="margin:6px 0"></p>
+      <div id="x-split"></div>
+      <div class="err" id="x-err"></div>
+    </div>
+    <button class="btn primary block" id="x-save">Speichern</button>
+    ${e ? `<button type="button" class="btn danger block" id="x-del" data-confirm="Wirklich löschen?">Löschen</button>` : ''}
+  </form>`;
+
+  openSheet(e ? 'Ausgabe bearbeiten' : 'Neue Ausgabe', body, (el) => {
+    const q = (s) => el.querySelector(s);
+    const eligible = () => {
+      const cat = c.catById.get(draft.category_id);
+      const inArea = cat ? c.areaMembers(cat.area_id) : [];
+      const extra = c.d.members.filter((m) => !inArea.includes(m) && (draft.participants.has(m.id) || m.id === draft.payer_id));
+      return [...inArea, ...extra];
+    };
+    const build = () => {
+      const amount = parseNum(draft.amount);
+      const rate = draft.currency === 'EUR' ? 1 : draft.rate;
+      const splits = {};
+      for (const id of draft.participants) {
+        const v = draft.values[id];
+        splits[id] = draft.split_mode === 'equal' || v === undefined || v === '' ? null : parseNum(v);
+      }
+      return { amount, rate, amount_eur: Math.round((amount || 0) * rate * 100) / 100, split_mode: draft.split_mode, splits };
+    };
+    const renderPayer = () => {
+      const opts = eligible();
+      if (!opts.some((m) => m.id === draft.payer_id) && c.memById.has(draft.payer_id)) opts.push(c.memById.get(draft.payer_id));
+      q('#x-payer').innerHTML = (opts.length ? opts : c.d.members).map((m) => `<option value="${m.id}" ${m.id === draft.payer_id ? 'selected' : ''}>${esc(c.name(m.id))}</option>`).join('');
+    };
+    const renderSplit = () => {
+      el.querySelectorAll('#x-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === draft.split_mode));
+      q('#x-mode-hint').textContent = {
+        equal: 'Alle angehakten Personen zahlen gleich viel.',
+        percent: 'Prozent für einzelne Personen eintragen, der Rest wird auf die leeren Felder verteilt.',
+        amount: `Betrag (${draft.currency}) für einzelne Personen eintragen, der Rest wird auf die leeren Felder verteilt.`,
+      }[draft.split_mode];
+      const people = eligible();
+      q('#x-split').innerHTML = people.length ? people.map((m) => `<div class="split-row">
+        <label><input type="checkbox" data-p="${m.id}" ${draft.participants.has(m.id) ? 'checked' : ''}><span class="grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.name(m.id))}</span></label>
+        ${draft.split_mode === 'equal' ? '' : `<input class="val" inputmode="decimal" data-v="${m.id}" value="${esc(draft.values[m.id] ?? '')}" ${draft.participants.has(m.id) ? '' : 'disabled'}>`}
+        <span class="share" data-s="${m.id}"></span></div>`).join('') : '<p class="muted small">Wähle eine Kategorie.</p>';
+      el.querySelectorAll('[data-p]').forEach((cb) => (cb.onchange = () => {
+        draft.touched = true;
+        if (cb.checked) draft.participants.add(cb.dataset.p); else { draft.participants.delete(cb.dataset.p); delete draft.values[cb.dataset.p]; }
+        renderSplit();
+      }));
+      el.querySelectorAll('[data-v]').forEach((inp) => (inp.oninput = () => { draft.values[inp.dataset.v] = inp.value; update(); }));
+      update();
+    };
+    const update = () => {
+      const x = build();
+      const conv = q('#x-conv');
+      q('#x-rate-box').classList.toggle('hidden', draft.currency === 'EUR');
+      q('#x-cur-l').textContent = draft.currency;
+      if (draft.currency !== 'EUR') {
+        conv.textContent = (x.amount && x.rate ? `≈ ${fmt(x.amount_eur)} · ` : '') + (draft.rateInfo || '');
+        if (document.activeElement !== q('#x-rate')) q('#x-rate').value = draft.rate ? numStr(draft.rate, 6) : '';
+      } else conv.textContent = '';
+      const res = x.amount > 0 ? computeShares(x) : { ok: false, shares: {} };
+      for (const m of c.d.members) {
+        const s = q(`[data-s="${m.id}"]`);
+        if (!s) continue;
+        const cents = draft.participants.has(m.id) ? res.shares[m.id] : undefined;
+        s.textContent = cents !== undefined && x.amount > 0 ? fmtC(cents) : '';
+        const v = q(`[data-v="${m.id}"]`);
+        if (v && cents !== undefined && x.amount > 0) {
+          v.placeholder = draft.split_mode === 'percent' ? numStr((cents / toCents(x.amount_eur)) * 100, 1) + ' %' : numStr(cents / 100 / x.rate);
+        } else if (v) v.placeholder = draft.split_mode === 'percent' ? '%' : draft.currency;
+      }
+      q('#x-err').textContent = x.amount > 0 && !res.ok ? res.error : '';
+      return { x, res };
+    };
+    const loadRate = async () => {
+      if (draft.currency === 'EUR') { draft.rate = 1; draft.rateInfo = ''; return update(); }
+      draft.rateInfo = 'Kurs wird geladen …'; update();
+      try {
+        const r = await getRate(draft.currency);
+        draft.rate = r.rate;
+        draft.rateInfo = `Kurs ${r.source}${r.date ? ' vom ' + r.date : ''}${r.stale ? ' (älter, offline)' : ''}`;
+      } catch (err) { draft.rate = 0; draft.rateInfo = err.message; }
+      update();
+    };
+
+    renderPayer(); renderSplit();
+    if (!e && draft.currency !== 'EUR') loadRate();
+    if (e && e.currency !== 'EUR') { draft.rateInfo = 'gespeicherter Kurs'; update(); }
+    if (!e) setTimeout(() => q('#x-amount').focus(), 50);
+
+    q('#x-amount').oninput = (ev) => { draft.amount = ev.target.value; update(); };
+    q('#x-cur').onchange = (ev) => { draft.currency = ev.target.value; localStorage.setItem('hk-last-cur', JSON.stringify({ cur: draft.currency, at: Date.now() })); renderSplit(); loadRate(); };
+    q('#x-rate').oninput = (ev) => { const r = parseNum(ev.target.value); if (r > 0) { draft.rate = r; draft.rateInfo = 'eigener Kurs'; update(); } };
+    q('#x-title').oninput = (ev) => (draft.title = ev.target.value);
+    q('#x-date').onchange = (ev) => (draft.date = ev.target.value);
+    q('#x-payer').onchange = (ev) => { draft.payer_id = ev.target.value; };
+    q('#x-cats').onclick = (ev) => {
+      const b = ev.target.closest('[data-cat]');
+      if (!b) return;
+      draft.category_id = b.dataset.cat;
+      el.querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('on', x === b));
+      if (!draft.touched) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
+      renderPayer(); renderSplit();
+    };
+    q('#x-mode').onclick = (ev) => { const b = ev.target.closest('[data-mode]'); if (!b) return; draft.split_mode = b.dataset.mode; draft.values = {}; renderSplit(); };
+    const pOpen = el.querySelector('[data-open]');
+    if (pOpen) pOpen.onclick = () => openExpense(pOpen.dataset.open);
+    if (q('#x-recur')) {
+      const syncRecur = () => {
+        const k = q('#x-recur').value;
+        const preset = RECUR_PRESETS.find(([x]) => x === k)[2];
+        q('#x-recur-custom').classList.toggle('hidden', k !== 'custom');
+        draft.recur = k === 'none' ? null : k === 'custom' ? { every: Math.max(1, Number(q('#x-every').value) || 1), unit: q('#x-unit').value } : { ...preset };
+        if (draft.recur && q('#x-until').value) draft.recur.until = q('#x-until').value;
+        q('#x-recur-until').classList.toggle('hidden', !draft.recur);
+        q('#x-recur-hint').classList.toggle('hidden', !draft.recur);
+      };
+      q('#x-recur').onchange = syncRecur; q('#x-every').oninput = syncRecur; q('#x-unit').onchange = syncRecur; q('#x-until').onchange = syncRecur;
+    }
+    if (q('#x-del')) armConfirm(q('#x-del'), async () => {
+      try { closeSheet(); await store.remove('expenses', e.id); toast('Gelöscht'); } catch (err) { fail(err); }
+    });
+
+    q('#exp-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const { x, res } = update();
+      if (!(x.amount > 0)) return (q('#x-err').textContent = 'Bitte einen Betrag eingeben.');
+      if (!draft.category_id) return (q('#x-err').textContent = 'Bitte eine Kategorie wählen.');
+      if (!draft.payer_id) return (q('#x-err').textContent = 'Bitte auswählen, wer bezahlt hat.');
+      if (!(x.rate > 0)) return (q('#x-err').textContent = 'Bitte einen Wechselkurs eintragen.');
+      if (!res.ok) return (q('#x-err').textContent = res.error);
+      const row = {
+        id: draft.id || uid(), category_id: draft.category_id, title: draft.title.trim() || null,
+        amount: Math.round(x.amount * 100) / 100, currency: draft.currency, rate: x.rate, amount_eur: x.amount_eur,
+        payer_id: draft.payer_id, split_mode: draft.split_mode, splits: x.splits, date: draft.date || today(),
+        recur: draft.recur_parent ? null : draft.recur, recur_parent: draft.recur_parent || null,
+      };
+      localStorage.setItem('hk-last-cat', draft.category_id);
+      q('#x-save').disabled = true;
+      try {
+        await store.save('expenses', row);
+        closeSheet();
+        toast(draft.id ? 'Gespeichert' : 'Eingetragen ✓');
+        if (row.recur) store.materializeRecurring().catch(fail);
+      } catch (err) { q('#x-save').disabled = false; fail(err); }
+    };
+  });
+}
+
+// ---------- Ausgleich ----------
+function openSettle(from, to, cents) {
+  const c = ctx();
+  const areaId = ui.balArea === 'all' ? null : ui.balArea;
+  const people = areaId ? c.areaMembers(areaId) : c.d.members;
+  const sel = (id, cur) => `<select id="${id}">${people.map((m) => `<option value="${m.id}" ${m.id === cur ? 'selected' : ''}>${esc(c.name(m.id))}</option>`).join('')}</select>`;
+  openSheet('Ausgleich eintragen', `
+    <form id="st-form" class="stack">
+      <p class="muted small" style="margin:0">Trägt ein, dass jemand das Geld direkt überwiesen oder bar gegeben hat. Der Saldo wird dadurch ausgeglichen.</p>
+      <div><label class="f">Wer zahlt?</label>${sel('st-from', from || c.me?.id)}</div>
+      <div><label class="f">An wen?</label>${sel('st-to', to || people.find((m) => m.id !== (from || c.me?.id))?.id)}</div>
+      <div><label class="f">Betrag in €</label><input id="st-amount" inputmode="decimal" value="${cents ? numStr(cents / 100) : ''}" required></div>
+      <div class="row"><div class="grow"><label class="f">Datum</label><input type="date" id="st-date" value="${today()}"></div>
+      <div class="grow"><label class="f">Notiz (optional)</label><input id="st-note" placeholder="z. B. PayPal"></div></div>
+      ${areaId ? `<p class="small muted" style="margin:0">Wird dem Bereich ${esc(c.areaById.get(areaId)?.name)} zugeordnet.</p>` : ''}
+      <div class="err" id="st-err"></div>
+      <button class="btn primary block">Als bezahlt markieren</button>
+    </form>`, (el) => {
+    el.querySelector('#st-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = el.querySelector('#st-from').value, t = el.querySelector('#st-to').value;
+      const amt = parseNum(el.querySelector('#st-amount').value);
+      if (f === t) return (el.querySelector('#st-err').textContent = 'Zahler und Empfänger müssen verschieden sein.');
+      if (!(amt > 0)) return (el.querySelector('#st-err').textContent = 'Bitte einen Betrag eingeben.');
+      try {
+        await store.save('settlements', { from_id: f, to_id: t, amount_eur: Math.round(amt * 100) / 100, date: el.querySelector('#st-date').value || today(), note: el.querySelector('#st-note').value.trim() || null, area_id: areaId });
+        closeSheet(); toast('Ausgleich eingetragen 🤝');
+      } catch (err) { fail(err); }
+    };
+  });
+}
+
+// ---------- Zweistufige Bestätigung statt Browser-Dialog ----------
+function armConfirm(btn, fn) {
+  btn.onclick = (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (btn.dataset.armed) { delete btn.dataset.armed; fn(); return; }
+    btn.dataset.armed = '1';
+    const old = btn.innerHTML;
+    btn.innerHTML = btn.dataset.confirm || 'Sicher?';
+    btn.classList.add('danger');
+    setTimeout(() => { if (btn.isConnected && btn.dataset.armed) { delete btn.dataset.armed; btn.innerHTML = old; } }, 3000);
+  };
+}
+
+// ---------- Aktionen ----------
+const actions = {
+  tab: (el) => { ui.view = el.dataset.v; localStorage.setItem('hk-view', ui.view); window.scrollTo(0, 0); render(); },
+  filter: (el) => { ui[el.dataset.k] = el.dataset.v; render(); },
+  'new-expense': () => openExpense(null),
+  'edit-expense': (el) => openExpense(el.dataset.id),
+  settle: (el) => openSettle(el.dataset.from, el.dataset.to, Number(el.dataset.cents) || 0),
+  'del-settlement': (el) => store.remove('settlements', el.dataset.id).then(() => toast('Gelöscht')),
+  'stat-mode': (el) => { ui.statMode = el.dataset.v; render(); },
+  'stat-area': (el) => { ui.statArea = el.dataset.v; render(); },
+  'stat-month': (el) => { ui.statPeriod = 'm:' + el.dataset.v; render(); },
+  'close-sheet': () => closeSheet(),
+  'close-sheet-bg': (el, ev) => { if (ev.target === el) closeSheet(); },
+  'new-household': () => openSheet('Neuer Haushalt', householdForm(false), (s) => (s.querySelector('#hh-form').onsubmit = submitHousehold)),
+  'del-household': async () => {
+    await store.adapter.deleteHousehold(store.hid);
+    store.hid = null;
+    await start();
+  },
+  'leave-household': async () => { await store.adapter.leaveHousehold(store.hid); store.hid = null; await start(); },
+  'toggle-member-area': (el) => {
+    const m = store.data.members.find((x) => x.id === el.dataset.id);
+    const set = new Set(m.area_ids || []);
+    set.has(el.dataset.area) ? set.delete(el.dataset.area) : set.add(el.dataset.area);
+    return store.save('members', { ...m, area_ids: [...set] });
+  },
+  'del-member': (el) => store.remove('members', el.dataset.id),
+  invite: async (el) => {
+    const m = store.data.members.find((x) => x.id === el.dataset.id);
+    const code = await store.adapter.inviteCode(m.id);
+    const link = `${location.origin}${location.pathname}#invite=${code}`;
+    openSheet(`${m.name} einladen`, `<div class="stack">
+      <p>Schicke ${esc(m.name)} diesen Link. Nach der Anmeldung ist die Person automatisch mit den Bereichen <b>${(m.area_ids || []).map((a) => esc(store.data.areas.find((x) => x.id === a)?.name)).join(', ') || '(keine)'}</b> dabei.</p>
+      <div class="code">${esc(link)}</div>
+      <div class="row"><button class="btn primary grow" id="inv-share">Teilen</button><button class="btn grow" id="inv-copy">Kopieren</button></div>
+      <p class="muted small">Der Link funktioniert genau einmal. Wer schon einen eigenen Haushalt hat, kann trotzdem beitreten und oben zwischen den Haushalten wechseln.</p></div>`, (s) => {
+      s.querySelector('#inv-copy').onclick = () => navigator.clipboard.writeText(link).then(() => toast('Kopiert'));
+      s.querySelector('#inv-share').onclick = () => (navigator.share ? navigator.share({ title: 'Haushaltskasse', text: `Einladung zu ${store.household?.name}`, url: link }).catch(() => {}) : navigator.clipboard.writeText(link).then(() => toast('Kopiert')));
+    });
+  },
+  'pick-emoji': (el) => {
+    const row = store.data[el.dataset.table].find((x) => x.id === el.dataset.id);
+    emojiPicker(row.emoji, (emoji) => store.save(el.dataset.table, { ...row, emoji }).catch(fail));
+  },
+  'add-area': async () => {
+    const area = await store.save('areas', { name: 'Neuer Bereich', emoji: '📁', sort: store.data.areas.length });
+    const me = store.me;
+    if (me) await store.save('members', { ...me, area_ids: [...(me.area_ids || []), area.id] });
+    toast('Bereich angelegt – jetzt umbenennen und Personen zuordnen');
+  },
+  'del-area': async (el) => {
+    const cats = store.data.categories.filter((k) => k.area_id === el.dataset.id).map((k) => k.id);
+    if (store.data.expenses.some((e) => cats.includes(e.category_id))) throw new Error('Dieser Bereich hat noch Ausgaben. Verschiebe oder lösche zuerst deren Kategorien.');
+    for (const k of cats) await store.remove('categories', k);
+    for (const m of store.data.members.filter((x) => (x.area_ids || []).includes(el.dataset.id))) {
+      await store.save('members', { ...m, area_ids: m.area_ids.filter((a) => a !== el.dataset.id) });
+    }
+    await store.remove('areas', el.dataset.id);
+  },
+  'add-cat': (el) => store.save('categories', { area_id: el.dataset.area, name: 'Neue Kategorie', emoji: '🏷️', sort: store.data.categories.length }),
+  'del-cat': (el) => {
+    if (store.data.expenses.some((e) => e.category_id === el.dataset.id)) throw new Error('Diese Kategorie hat noch Ausgaben. Ordne sie stattdessen einem anderen Bereich zu oder benenne sie um.');
+    return store.remove('categories', el.dataset.id);
+  },
+  export: () => {
+    const blob = new Blob([store.exportJson()], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `haushaltskasse-${today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  logout: async () => { await store.adapter.logout(); location.reload(); },
+};
+
+const changes = {
+  'switch-household': (el) => store.open(el.value),
+  'stat-period': (el) => { ui.statPeriod = el.value; render(); },
+  'set-me': (el) => { store.adapter.setMe(store.hid, el.value); render(); },
+  'hh-name': (el) => el.value.trim() && store.save('households', { ...store.household, name: el.value.trim() }),
+  'member-name': (el) => el.value.trim() && store.save('members', { ...store.data.members.find((m) => m.id === el.dataset.id), name: el.value.trim() }),
+  'member-role': (el) => store.save('members', { ...store.data.members.find((m) => m.id === el.dataset.id), role: el.value }),
+  'area-name': (el) => el.value.trim() && store.save('areas', { ...store.data.areas.find((a) => a.id === el.dataset.id), name: el.value.trim() }),
+  'cat-name': (el) => el.value.trim() && store.save('categories', { ...store.data.categories.find((a) => a.id === el.dataset.id), name: el.value.trim() }),
+  'cat-area': (el) => store.save('categories', { ...store.data.categories.find((a) => a.id === el.dataset.id), area_id: el.value }),
+  import: async (el) => {
+    const file = el.files[0];
+    if (!file) return;
+    await store.importJson(await file.text(), store.me?.name || 'Ich');
+    toast('Import fertig – als neuer Haushalt angelegt');
+  },
+};
+
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-action]');
+  if (!el || el.closest('.sheet-body form')) return;
+  const fn = actions[el.dataset.action];
+  if (!fn) return;
+  if (el.dataset.confirm && !el.dataset.armed) {
+    ev.preventDefault();
+    el.dataset.armed = '1';
+    const old = el.innerHTML;
+    el.innerHTML = `<span class="small">${esc(el.dataset.confirm)}</span>`;
+    setTimeout(() => { if (el.isConnected && el.dataset.armed) { delete el.dataset.armed; el.innerHTML = old; } }, 3000);
+    return;
+  }
+  delete el.dataset.armed;
+  try { const r = fn(el, ev); if (r?.catch) r.catch(fail); } catch (e) { fail(e); }
+});
+document.addEventListener('change', (ev) => {
+  const el = ev.target.closest('[data-change]');
+  if (!el) return;
+  try { const r = changes[el.dataset.change]?.(el, ev); if (r?.catch) r.catch(fail); } catch (e) { fail(e); }
+});
+document.addEventListener('submit', (ev) => {
+  if (ev.target.id !== 'add-member') return;
+  ev.preventDefault();
+  const name = $('#new-member').value.trim();
+  if (!name) return;
+  const areaIds = ctx().visAreas.map((a) => a.id);
+  store.save('members', { name, area_ids: areaIds, role: 'member' }).then(() => toast(`${name} hinzugefügt – Bereiche unten anpassen`)).catch(fail);
+});
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeSheet(); });
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+window.__hk = { store, cloudConfigured };
+boot();
