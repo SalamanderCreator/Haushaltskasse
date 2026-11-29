@@ -1,19 +1,24 @@
 -- Haushaltskasse – Datenbank für Supabase
 -- Einmal komplett im Supabase SQL Editor ausführen (Dashboard → SQL Editor → New query → Run).
+-- Alles liegt im eigenen Schema "haushalt", damit es sich ein Supabase-Projekt mit anderen Apps teilen kann.
+-- Danach: Project Settings → Data API → Exposed schemas → "haushalt" hinzufügen.
 
-create extension if not exists pgcrypto;
+create schema if not exists haushalt;
+grant usage on schema haushalt to anon, authenticated, service_role;
+alter default privileges in schema haushalt grant all on tables to authenticated, service_role;
+alter default privileges in schema haushalt grant execute on functions to authenticated, service_role;
 
 -- ---------- Tabellen ----------
-create table if not exists public.households (
+create table if not exists haushalt.households (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   created_by uuid default auth.uid() references auth.users on delete set null,
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.members (
+create table if not exists haushalt.members (
   id uuid primary key default gen_random_uuid(),
-  household_id uuid not null references public.households on delete cascade,
+  household_id uuid not null references haushalt.households on delete cascade,
   user_id uuid references auth.users on delete set null,
   name text not null,
   area_ids uuid[] not null default '{}',
@@ -23,135 +28,135 @@ create table if not exists public.members (
 );
 
 -- Einladungscodes: eigene Tabelle ohne Lese-Recht, nur über die Funktionen unten erreichbar
-create table if not exists public.invites (
-  member_id uuid primary key references public.members on delete cascade,
-  code text not null unique default encode(gen_random_bytes(12), 'hex'),
+create table if not exists haushalt.invites (
+  member_id uuid primary key references haushalt.members on delete cascade,
+  code text not null unique default replace(gen_random_uuid()::text, '-', ''),
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.areas (
+create table if not exists haushalt.areas (
   id uuid primary key default gen_random_uuid(),
-  household_id uuid not null references public.households on delete cascade,
+  household_id uuid not null references haushalt.households on delete cascade,
   name text not null,
   emoji text not null default '📁',
   sort int not null default 0,
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.categories (
+create table if not exists haushalt.categories (
   id uuid primary key default gen_random_uuid(),
-  household_id uuid not null references public.households on delete cascade,
-  area_id uuid not null references public.areas on delete cascade,
+  household_id uuid not null references haushalt.households on delete cascade,
+  area_id uuid not null references haushalt.areas on delete cascade,
   name text not null,
   emoji text not null default '🏷️',
   sort int not null default 0,
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.expenses (
+create table if not exists haushalt.expenses (
   id uuid primary key default gen_random_uuid(),
-  household_id uuid not null references public.households on delete cascade,
-  category_id uuid not null references public.categories on delete restrict,
+  household_id uuid not null references haushalt.households on delete cascade,
+  category_id uuid not null references haushalt.categories on delete restrict,
   title text,
   amount numeric(14,2) not null,
   currency text not null default 'EUR',
   rate numeric(20,10) not null default 1,
   amount_eur numeric(14,2) not null,
-  payer_id uuid not null references public.members on delete restrict,
+  payer_id uuid not null references haushalt.members on delete restrict,
   split_mode text not null default 'equal' check (split_mode in ('equal', 'percent', 'amount')),
   splits jsonb not null default '{}',
   date date not null default current_date,
   recur jsonb,
-  recur_parent uuid references public.expenses on delete set null,
+  recur_parent uuid references haushalt.expenses on delete set null,
   created_by uuid default auth.uid() references auth.users on delete set null,
   created_at timestamptz not null default now()
 );
-create unique index if not exists expenses_recur_once on public.expenses (recur_parent, date) where recur_parent is not null;
-create index if not exists expenses_household on public.expenses (household_id, date);
+create unique index if not exists expenses_recur_once on haushalt.expenses (recur_parent, date) where recur_parent is not null;
+create index if not exists expenses_household on haushalt.expenses (household_id, date);
 
-create table if not exists public.settlements (
+create table if not exists haushalt.settlements (
   id uuid primary key default gen_random_uuid(),
-  household_id uuid not null references public.households on delete cascade,
-  from_id uuid not null references public.members on delete restrict,
-  to_id uuid not null references public.members on delete restrict,
+  household_id uuid not null references haushalt.households on delete cascade,
+  from_id uuid not null references haushalt.members on delete restrict,
+  to_id uuid not null references haushalt.members on delete restrict,
   amount_eur numeric(14,2) not null check (amount_eur > 0),
-  area_id uuid references public.areas on delete set null,
+  area_id uuid references haushalt.areas on delete set null,
   date date not null default current_date,
   note text,
   created_at timestamptz not null default now()
 );
 
 -- ---------- Hilfsfunktionen für die Rechte ----------
-create or replace function public.is_member(hh uuid) returns boolean
-language sql stable security definer set search_path = public as $$
+create or replace function haushalt.is_member(hh uuid) returns boolean
+language sql stable security definer set search_path = haushalt, public as $$
   select exists (select 1 from members where household_id = hh and user_id = auth.uid());
 $$;
 
-create or replace function public.is_admin(hh uuid) returns boolean
-language sql stable security definer set search_path = public as $$
+create or replace function haushalt.is_admin(hh uuid) returns boolean
+language sql stable security definer set search_path = haushalt, public as $$
   select exists (select 1 from members where household_id = hh and user_id = auth.uid() and role = 'admin');
 $$;
 
 -- Darf ich Ausgaben dieses Bereichs sehen? (Admins: alle Bereiche, sonst nur zugeordnete)
-create or replace function public.can_see_area(a uuid) returns boolean
-language sql stable security definer set search_path = public as $$
+create or replace function haushalt.can_see_area(a uuid) returns boolean
+language sql stable security definer set search_path = haushalt, public as $$
   select exists (
     select 1 from areas ar join members m on m.household_id = ar.household_id
     where ar.id = a and m.user_id = auth.uid() and (m.role = 'admin' or a = any (m.area_ids))
   );
 $$;
 
-create or replace function public.can_see_category(c uuid) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists (select 1 from categories where id = c and public.can_see_area(area_id));
+create or replace function haushalt.can_see_category(c uuid) returns boolean
+language sql stable security definer set search_path = haushalt, public as $$
+  select exists (select 1 from categories where id = c and haushalt.can_see_area(area_id));
 $$;
 
 -- ---------- Zeilen-Rechte (RLS) ----------
-alter table public.households enable row level security;
-alter table public.members enable row level security;
-alter table public.invites enable row level security; -- absichtlich ohne Policy
-alter table public.areas enable row level security;
-alter table public.categories enable row level security;
-alter table public.expenses enable row level security;
-alter table public.settlements enable row level security;
+alter table haushalt.households enable row level security;
+alter table haushalt.members enable row level security;
+alter table haushalt.invites enable row level security; -- absichtlich ohne Policy
+alter table haushalt.areas enable row level security;
+alter table haushalt.categories enable row level security;
+alter table haushalt.expenses enable row level security;
+alter table haushalt.settlements enable row level security;
 
-drop policy if exists hh_select on public.households;
-drop policy if exists hh_update on public.households;
-drop policy if exists hh_delete on public.households;
-create policy hh_select on public.households for select using (public.is_member(id));
-create policy hh_update on public.households for update using (public.is_admin(id));
-create policy hh_delete on public.households for delete using (public.is_admin(id));
+drop policy if exists hh_select on haushalt.households;
+drop policy if exists hh_update on haushalt.households;
+drop policy if exists hh_delete on haushalt.households;
+create policy hh_select on haushalt.households for select using (haushalt.is_member(id));
+create policy hh_update on haushalt.households for update using (haushalt.is_admin(id));
+create policy hh_delete on haushalt.households for delete using (haushalt.is_admin(id));
 
-drop policy if exists m_select on public.members;
-drop policy if exists m_write on public.members;
-create policy m_select on public.members for select using (public.is_member(household_id));
-create policy m_write on public.members for all using (public.is_admin(household_id)) with check (public.is_admin(household_id));
+drop policy if exists m_select on haushalt.members;
+drop policy if exists m_write on haushalt.members;
+create policy m_select on haushalt.members for select using (haushalt.is_member(household_id));
+create policy m_write on haushalt.members for all using (haushalt.is_admin(household_id)) with check (haushalt.is_admin(household_id));
 
-drop policy if exists a_select on public.areas;
-drop policy if exists a_write on public.areas;
-create policy a_select on public.areas for select using (public.is_member(household_id));
-create policy a_write on public.areas for all using (public.is_admin(household_id)) with check (public.is_admin(household_id));
+drop policy if exists a_select on haushalt.areas;
+drop policy if exists a_write on haushalt.areas;
+create policy a_select on haushalt.areas for select using (haushalt.is_member(household_id));
+create policy a_write on haushalt.areas for all using (haushalt.is_admin(household_id)) with check (haushalt.is_admin(household_id));
 
-drop policy if exists c_select on public.categories;
-drop policy if exists c_write on public.categories;
-create policy c_select on public.categories for select using (public.is_member(household_id));
-create policy c_write on public.categories for all
-  using (public.is_member(household_id) and public.can_see_area(area_id))
-  with check (public.is_member(household_id) and public.can_see_area(area_id));
+drop policy if exists c_select on haushalt.categories;
+drop policy if exists c_write on haushalt.categories;
+create policy c_select on haushalt.categories for select using (haushalt.is_member(household_id));
+create policy c_write on haushalt.categories for all
+  using (haushalt.is_member(household_id) and haushalt.can_see_area(area_id))
+  with check (haushalt.is_member(household_id) and haushalt.can_see_area(area_id));
 
-drop policy if exists e_all on public.expenses;
-create policy e_all on public.expenses for all
-  using (public.is_member(household_id) and public.can_see_category(category_id))
-  with check (public.is_member(household_id) and public.can_see_category(category_id));
+drop policy if exists e_all on haushalt.expenses;
+create policy e_all on haushalt.expenses for all
+  using (haushalt.is_member(household_id) and haushalt.can_see_category(category_id))
+  with check (haushalt.is_member(household_id) and haushalt.can_see_category(category_id));
 
-drop policy if exists s_all on public.settlements;
-create policy s_all on public.settlements for all
-  using (public.is_member(household_id) and (area_id is null or public.can_see_area(area_id)))
-  with check (public.is_member(household_id) and (area_id is null or public.can_see_area(area_id)));
+drop policy if exists s_all on haushalt.settlements;
+create policy s_all on haushalt.settlements for all
+  using (haushalt.is_member(household_id) and (area_id is null or haushalt.can_see_area(area_id)))
+  with check (haushalt.is_member(household_id) and (area_id is null or haushalt.can_see_area(area_id)));
 
 -- ---------- Funktionen, die die App aufruft ----------
-create or replace function public.create_household(p_name text, p_my_name text) returns uuid
-language plpgsql security definer set search_path = public as $$
+create or replace function haushalt.create_household(p_name text, p_my_name text) returns uuid
+language plpgsql security definer set search_path = haushalt, public as $$
 declare hid uuid;
 begin
   if auth.uid() is null then raise exception 'Nicht angemeldet'; end if;
@@ -160,19 +165,19 @@ begin
   return hid;
 end $$;
 
-create or replace function public.invite_code(p_member uuid) returns text
-language plpgsql security definer set search_path = public as $$
+create or replace function haushalt.invite_code(p_member uuid) returns text
+language plpgsql security definer set search_path = haushalt, public as $$
 declare code text; hh uuid;
 begin
   select household_id into hh from members where id = p_member and user_id is null;
-  if hh is null or not public.is_admin(hh) then raise exception 'Keine Berechtigung'; end if;
+  if hh is null or not haushalt.is_admin(hh) then raise exception 'Keine Berechtigung'; end if;
   insert into invites (member_id) values (p_member) on conflict (member_id) do nothing;
   select i.code into code from invites i where i.member_id = p_member;
   return code;
 end $$;
 
-create or replace function public.claim_invite(p_code text) returns uuid
-language plpgsql security definer set search_path = public as $$
+create or replace function haushalt.claim_invite(p_code text) returns uuid
+language plpgsql security definer set search_path = haushalt, public as $$
 declare m members;
 begin
   if auth.uid() is null then raise exception 'Nicht angemeldet'; end if;
@@ -187,15 +192,16 @@ begin
   return m.household_id;
 end $$;
 
-create or replace function public.leave_household(p_household uuid) returns void
-language plpgsql security definer set search_path = public as $$
+create or replace function haushalt.leave_household(p_household uuid) returns void
+language plpgsql security definer set search_path = haushalt, public as $$
 begin
   update members set user_id = null where household_id = p_household and user_id = auth.uid();
 end $$;
 
-grant execute on function public.create_household(text, text), public.invite_code(uuid), public.claim_invite(text), public.leave_household(uuid) to authenticated;
+grant all on all tables in schema haushalt to authenticated, service_role;
+grant execute on function haushalt.create_household(text, text), haushalt.invite_code(uuid), haushalt.claim_invite(text), haushalt.leave_household(uuid) to authenticated;
 
 -- ---------- Live-Aktualisierung ----------
 do $$ begin
-  alter publication supabase_realtime add table public.households, public.members, public.areas, public.categories, public.expenses, public.settlements;
+  alter publication supabase_realtime add table haushalt.households, haushalt.members, haushalt.areas, haushalt.categories, haushalt.expenses, haushalt.settlements;
 exception when duplicate_object then null; end $$;

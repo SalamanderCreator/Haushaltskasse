@@ -75,7 +75,10 @@ class CloudAdapter {
   mode = 'cloud';
   async init() {
     const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
-    this.sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce' } });
+    this.sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      db: { schema: 'haushalt' }, // eigenes Schema, damit sich das Supabase-Projekt mit anderen Apps teilen lässt
+      auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce', storageKey: 'hk-auth' },
+    });
     const { data } = await this.sb.auth.getSession();
     this.user = data.session?.user || null;
     return { user: this.user };
@@ -115,8 +118,8 @@ class CloudAdapter {
     let t = null;
     const debounced = () => { clearTimeout(t); t = setTimeout(cb, 300); };
     const ch = this.sb.channel('hh-' + hid);
-    for (const table of TABLES) ch.on('postgres_changes', { event: '*', schema: 'public', table, filter: `household_id=eq.${hid}` }, debounced);
-    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'households', filter: `id=eq.${hid}` }, debounced);
+    for (const table of TABLES) ch.on('postgres_changes', { event: '*', schema: 'haushalt', table, filter: `household_id=eq.${hid}` }, debounced);
+    ch.on('postgres_changes', { event: '*', schema: 'haushalt', table: 'households', filter: `id=eq.${hid}` }, debounced);
     ch.subscribe();
     return () => this.sb.removeChannel(ch);
   }

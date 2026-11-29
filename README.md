@@ -22,11 +22,14 @@ Die App ist eine statische Seite ohne Build-Schritt. Sie läuft über GitHub Pag
 Ohne weitere Einrichtung speichert die App alles im Browser des jeweiligen Geräts. Unter *Einstellungen → Ich bin* wählt man, wer auf diesem Gerät einträgt.
 
 ### Modus 2: gemeinsam über mehrere Geräte (Supabase, kostenlos)
-1. Auf [supabase.com](https://supabase.com) ein kostenloses Konto und ein neues Projekt anlegen (Region z. B. Frankfurt).
-2. Im Projekt **SQL Editor → New query**, den Inhalt von [`supabase/schema.sql`](supabase/schema.sql) einfügen und **Run** klicken.
-3. **Authentication → URL Configuration**: als *Site URL* die GitHub-Pages-Adresse eintragen (z. B. `https://<name>.github.io/haushaltskasse/`) und dieselbe Adresse unter *Redirect URLs* hinzufügen.
-4. Optional, damit die Anmeldung auch in der installierten App gut klappt: **Authentication → Email Templates → Magic Link** um `Code: {{ .Token }}` ergänzen. Dann kann man den Code direkt in der App eintippen.
-5. **Project Settings → API**: *Project URL* und den *anon public* Key in [`config.js`](config.js) eintragen und committen.
+Die Tabellen liegen im eigenen Schema `haushalt`. Deshalb kann man auch ein **bestehendes** Supabase-Projekt mitbenutzen, ohne dass es mit anderen Apps kollidiert.
+
+1. Auf [supabase.com](https://supabase.com/dashboard) ein Projekt öffnen (oder ein neues anlegen, Region z. B. Frankfurt).
+2. **SQL Editor → New query**, den Inhalt von [`supabase/schema.sql`](supabase/schema.sql) einfügen und **Run** klicken. Das Skript kann gefahrlos mehrfach laufen.
+3. **Project Settings → Data API → Exposed schemas**: `haushalt` hinzufügen und speichern.
+4. **Authentication → URL Configuration → Redirect URLs**: `https://salamandercreator.github.io/Haushaltskasse/**` hinzufügen. Die *Site URL* nur ändern, wenn das Projekt sonst von keiner anderen App benutzt wird.
+5. Optional, damit die Anmeldung auch in der installierten App gut klappt: **Authentication → Email Templates → Magic Link** um `Code: {{ .Token }}` ergänzen. Dann kann man den Code direkt in der App eintippen. (Gilt für alle Apps dieses Projekts, schadet aber nicht.)
+6. **Project Settings → API**: *Project URL* und den *anon public* Key (bzw. *publishable key*) in [`config.js`](config.js) eintragen und committen.
 
 Danach meldet man sich per E-Mail an. Personen lädt man unter *Einstellungen → Personen → Einladungslink* ein: Person anlegen, Bereiche anhaken, Link schicken. Wer nur zu einem Bereich gehört, sieht auch nur dessen Ausgaben. Admins sehen alles.
 
