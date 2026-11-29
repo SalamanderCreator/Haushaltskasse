@@ -3,6 +3,11 @@
 
 export const toCents = (x) => Math.round(Number(x || 0) * 100);
 export const fromCents = (c) => c / 100;
+/** Auf ganze Cent runden, halbe Cent zur geraden Zahl (wie Tricount: 963,805 → 963,80). */
+export const roundHalfEven = (x) => {
+  const f = Math.abs(x % 1);
+  return (Math.abs(f - 0.5) < 1e-6 ? 2 * Math.round(x / 2) : Math.round(x)) || 0;
+};
 
 /** Zahl aus deutscher oder englischer Schreibweise lesen ("1.234,56", "12,5", "12.5"). */
 export function parseNum(s) {
@@ -95,7 +100,7 @@ export function computeBalances(memberIds, expenses, settlements) {
     add(s.from_id, c);
     add(s.to_id, -c);
   }
-  for (const id of Object.keys(bal)) bal[id] = Math.sign(bal[id]) * Math.round(Math.abs(bal[id])) || 0;
+  for (const id of Object.keys(bal)) bal[id] = roundHalfEven(bal[id]);
   return bal;
 }
 

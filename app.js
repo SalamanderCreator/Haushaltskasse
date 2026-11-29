@@ -1,5 +1,5 @@
 import { Store, uid, cloudConfigured } from './store.js';
-import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel } from './calc.js';
+import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel, roundHalfEven } from './calc.js';
 import { getRate, CURRENCIES } from './fx.js';
 import { readTricount, splitCategory, similarName, KEYWORD_RULES } from './tricount.js';
 
@@ -779,7 +779,12 @@ function openTricountImport() {
       const rows = [], fixes = [];
       let dupes = 0, zero = 0, byKeyword = 0;
       const bal = {};
+      const fileTransfers = [];
       for (const e of st.data.entries) {
+        if (e.isTransfer) {
+          for (const [to, v] of Object.entries(e.shares)) if (to !== e.paid_by && v > 0) fileTransfers.push({ a: e.paid_by, b: to, amt: v, date: e.date });
+          continue;
+        }
         if (!e.total || !Object.keys(e.shares).length) { zero++; continue; }
         const k = keyOf(e.date, e.total, e.description);
         if (existing.get(k)?.length) {
@@ -800,18 +805,17 @@ function openTricountImport() {
         const n = Object.keys(e.shares).length;
         for (const [p, v] of Object.entries(e.shares)) bal[p] = (bal[p] || 0) - (isEqual(e) ? (e.total * 100) / n : toCents(v));
       }
-      for (const k of Object.keys(bal)) bal[k] = Math.sign(bal[k]) * Math.round(Math.abs(bal[k]));
+      for (const k of Object.keys(bal)) bal[k] = roundHalfEven(bal[k]);
       // Transfers (mit Notiz „Tricount“, damit ein zweiter Import sie erkennt)
       const transfers = [];
       let trDupes = 0;
       const lastDate = st.data.entries.reduce((m, e) => (e.date > m ? e.date : m), '0000');
-      for (const [a, b] of transferPairs()) {
-        const amt = parseNum(st.transfers[a + '|' + b]);
-        if (!(amt > 0)) continue;
+      const typed = transferPairs().map(([a, b]) => ({ a, b, amt: parseNum(st.transfers[a + '|' + b]), date: lastDate })).filter((t) => t.amt > 0);
+      for (const { a, b, amt, date } of [...fileTransfers, ...typed]) {
         const from = st.persons[a], to = st.persons[b];
         const known = from !== 'new' && to !== 'new' && c.d.settlements.some((x) => x.area_id === st.area && x.from_id === from && x.to_id === to && Math.abs(Number(x.amount_eur) - amt) < 0.005 && x.note === 'Tricount');
         if (known) { trDupes++; continue; }
-        transfers.push({ a, b, amt, date: lastDate });
+        transfers.push({ a, b, amt, date });
         bal[a] = (bal[a] || 0) + toCents(amt);
         bal[b] = (bal[b] || 0) - toCents(amt);
       }
@@ -851,7 +855,7 @@ function openTricountImport() {
           ${p.fixes.length ? `<p class="small" style="margin:0 0 6px">${p.fixes.length} schon importierte Einträge werden auf exakt halbe Anteile korrigiert (wie in Tricount, behebt Cent-Abweichungen).</p>` : ''}
           ${p.zero ? `<p class="muted small" style="margin:0 0 6px">${p.zero} Einträge mit 0 € werden übersprungen.</p>` : ''}
           ${p.newCats.size ? `<p class="muted small" style="margin:0 0 6px">Neue Kategorien: ${[...p.newCats].map(([n, e]) => esc(e + ' ' + n)).join(', ')}</p>` : ''}
-          ${Object.keys(p.bal).length ? `<p class="small" style="margin:8px 0 0">Saldo nach dem Import (sollte zu Tricount passen): ${Object.entries(p.bal).map(([n, v]) => `<b>${esc(n)}</b> <span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${fmtC(v)}</span>`).join(' · ')}</p>` : ''}
+          ${Object.keys(p.bal).length ? `<p class="small" style="margin:8px 0 0">${p.dupes ? 'Änderung am Saldo durch diesen Import' : 'Saldo aus dieser Datei (sollte zu Tricount passen)'}: ${Object.entries(p.bal).map(([n, v]) => `<b>${esc(n)}</b> <span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${fmtC(v)}</span>`).join(' · ')}</p>` : ''}
         </div>
         <div class="err" id="tc-err"></div>
         <button class="btn primary block" id="tc-go" ${p.rows.length || p.fixes.length || p.transfers.length ? '' : 'disabled'}>${p.rows.length ? `${p.rows.length} Einträge importieren` : p.fixes.length ? `${p.fixes.length} Einträge korrigieren` : 'Übernehmen'}${p.transfers.length ? ` + ${p.transfers.length} Transfer${p.transfers.length > 1 ? 's' : ''}` : ''}</button>`;

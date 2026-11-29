@@ -26,6 +26,8 @@ export function parseCsv(text) {
 }
 
 const FIXED = ['date', 'type', 'description', 'category', 'paid_by', 'total'];
+/** Zeilen dieses Typs sind Geldtransfers: paid_by = wer zahlt, die Personenspalte mit dem Betrag = wer bekommt. */
+export const TRANSFER_TYPES = /^(transfer|money.?transfer|reimbursement|balance|geldtransfer|ausgleich)$/i;
 
 /** Tricount-Standardkategorien → Vorschlag für Name und Symbol */
 export const TRICOUNT_CODES = {
@@ -89,7 +91,8 @@ export function readTricount(text) {
     for (const p of people) { const v = num(get(p)); if (v) shares[p] = v; }
     return { date: get('date'), type: get('type'), description: get('description'), category: get('category') || 'UNCATEGORIZED', paid_by: get('paid_by'), total: num(get('total')) || 0, shares };
   }).filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date));
+  for (const e of entries) e.isTransfer = TRANSFER_TYPES.test(e.type);
   const categories = {};
-  for (const e of entries) categories[e.category] = (categories[e.category] || 0) + 1;
+  for (const e of entries) if (!e.isTransfer) categories[e.category] = (categories[e.category] || 0) + 1;
   return { people, entries, categories };
 }
