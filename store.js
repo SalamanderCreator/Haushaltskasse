@@ -98,7 +98,9 @@ class CloudAdapter {
     if (error) throw error;
   }
   async verifyCode(email, token) {
-    const { data, error } = await this.sb.auth.verifyOtp({ email, token, type: 'email' });
+    // Neue Nutzer bekommen die Mail „Confirm signup“, deren Code den Typ 'signup' hat
+    let { data, error } = await this.sb.auth.verifyOtp({ email, token, type: 'email' });
+    if (error) ({ data, error } = await this.sb.auth.verifyOtp({ email, token, type: 'signup' }));
     if (error) throw error;
     this.user = data.user;
   }
