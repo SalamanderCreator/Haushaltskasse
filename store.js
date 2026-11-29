@@ -13,10 +13,11 @@ const COLUMNS = {
   areas: ['id', 'household_id', 'name', 'emoji', 'sort'],
   categories: ['id', 'household_id', 'area_id', 'name', 'emoji', 'sort'],
   members: ['id', 'household_id', 'name', 'area_ids', 'role'],
-  expenses: ['id', 'household_id', 'category_id', 'title', 'amount', 'currency', 'rate', 'amount_eur', 'payer_id', 'split_mode', 'splits', 'date', 'recur', 'recur_parent'],
+  expenses: ['id', 'household_id', 'category_id', 'title', 'amount', 'currency', 'rate', 'amount_eur', 'payer_id', 'split_mode', 'splits', 'date', 'recur', 'recur_parent', 'spread_months'],
   settlements: ['id', 'household_id', 'from_id', 'to_id', 'amount_eur', 'area_id', 'date', 'note'],
 };
-const pick = (table, row) => Object.fromEntries(COLUMNS[table].filter((k) => k in row).map((k) => [k, row[k]]));
+// undefined-Werte weglassen (z. B. spread_months, solange die Spalte in der Datenbank optional ist)
+const pick = (table, row) => Object.fromEntries(COLUMNS[table].filter((k) => k in row && row[k] !== undefined).map((k) => [k, row[k]]));
 
 export const DEFAULT_AREAS = [
   { name: 'Allgemein', emoji: '🏠', cats: [['Lebensmittel', '🛒'], ['Miete', '🔑'], ['Nebenkosten', '💡'], ['Sport', '🏋️'], ['Restaurant', '🍽️'], ['Sonstiges', '📦']] },

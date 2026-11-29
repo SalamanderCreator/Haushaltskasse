@@ -170,3 +170,17 @@ export function recurLabel(recur) {
   const [one, many] = names[recur.unit] || names.month;
   return e === 1 ? one : `alle ${e} ${many}`;
 }
+
+/**
+ * Verteilung einer Ausgabe auf Monate (nur für die Statistik).
+ * e.spread_months = n → je 1/n auf den Buchungsmonat und die n-1 folgenden Monate.
+ * Rückgabe: [[ 'YYYY-MM', Anteil ], ...]
+ */
+export function spreadParts(e) {
+  const n = Math.max(1, Math.round(Number(e.spread_months) || 1));
+  const [y, m] = e.date.split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(y, m - 1 + i, 1);
+    return [`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, 1 / n];
+  });
+}

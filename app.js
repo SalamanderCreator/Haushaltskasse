@@ -1,5 +1,5 @@
 import { Store, uid, cloudConfigured } from './store.js';
-import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel, roundHalfEven } from './calc.js';
+import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel, roundHalfEven, spreadParts } from './calc.js';
 import { getRate, CURRENCIES } from './fx.js';
 import { readTricount, splitCategory, similarName, KEYWORD_RULES } from './tricount.js';
 
@@ -241,10 +241,11 @@ function expenseItem(c, e) {
   const shares = computeShares(e);
   const mine = shares.ok ? shares.shares[c.me?.id] || 0 : 0;
   const rec = e.recur ? `<span class="tag">🔁 ${recurLabel(e.recur)}</span>` : e.recur_parent ? '<span class="tag">🔁</span>' : '';
+  const spread = Number(e.spread_months) > 1 ? `<span class="tag">📅 ${e.spread_months} Mon.</span>` : '';
   const foreign = e.currency !== 'EUR' ? `<div class="s">${fmt(Number(e.amount), e.currency)}</div>` : '';
   return `<button class="item" data-action="edit-expense" data-id="${e.id}">
     <span class="emo">${esc(cat?.emoji || '❔')}</span>
-    <span class="grow"><div class="t">${esc(e.title || cat?.name || 'Ausgabe')}${rec}</div>
+    <span class="grow"><div class="t">${esc(e.title || cat?.name || 'Ausgabe')}${rec}${spread}</div>
       <div class="s">${e.payer_id === c.me?.id ? 'Du hast' : esc(c.memById.get(e.payer_id)?.name || 'Unbekannt') + ' hat'} bezahlt${e.title ? ' · ' + esc(cat?.name || '') : ''}</div></span>
     <span class="amt">${fmt(Number(e.amount_eur))}${foreign}<div class="s">${mine ? 'mein Anteil ' + fmtC(mine) : ''}</div></span>
   </button>`;
@@ -363,8 +364,12 @@ function viewStats(c) {
     return s.ok ? s.shares[meId] || 0 : 0;
   };
   const base = c.past.filter((e) => ui.statArea === 'all' || c.areaOf(e) === ui.statArea);
-  const inPeriod = base.filter((e) => (!from || e.date >= from) && (!to || e.date <= to));
-  const total = inPeriod.reduce((s, e) => s + value(e), 0);
+  // Ausgaben mit „auf n Monate verteilen“ zählen anteilig in jedem Monat
+  const inRange = (ym) => (!from || ym >= from.slice(0, 7)) && (!to || ym <= to.slice(0, 7));
+  const frac = (e) => spreadParts(e).reduce((s, [ym, f]) => s + (inRange(ym) ? f : 0), 0);
+  const pv = (e) => value(e) * frac(e);
+  const inPeriod = base.filter((e) => frac(e) > 0);
+  const total = inPeriod.reduce((s, e) => s + pv(e), 0);
 
   const months = [...new Set(c.past.map((e) => e.date.slice(0, 7)))].sort().reverse();
   const opts = [['month0', 'Dieser Monat'], ['month1', 'Letzter Monat'], ['year0', 'Dieses Jahr'], ['year1', 'Letztes Jahr'], ['all', 'Gesamt'], ...months.map((m) => ['m:' + m, monthName(m)])];
@@ -387,19 +392,19 @@ function viewStats(c) {
   };
 
   if (ui.statArea === 'all' && c.visAreas.length > 1) {
-    const rows = c.visAreas.map((a) => ({ id: a.id, emoji: a.emoji, label: a.name, v: inPeriod.filter((e) => c.areaOf(e) === a.id).reduce((s, e) => s + value(e), 0) }))
+    const rows = c.visAreas.map((a) => ({ id: a.id, emoji: a.emoji, label: a.name, v: inPeriod.filter((e) => c.areaOf(e) === a.id).reduce((s, e) => s + pv(e), 0) }))
       .filter((r) => r.v).sort((a, b) => b.v - a.v);
     html += `<div class="card"><h2>Nach Bereich</h2>${rows.length ? bars(rows, 'stat-area') : '<p class="muted">Keine Ausgaben im Zeitraum.</p>'}</div>`;
   }
   const catRows = c.visCats.filter((k) => ui.statArea === 'all' || k.area_id === ui.statArea)
-    .map((k) => ({ id: k.id, emoji: k.emoji, label: k.name + (ui.statArea === 'all' && c.visAreas.length > 1 ? ` · ${c.areaById.get(k.area_id)?.name || ''}` : ''), v: inPeriod.filter((e) => e.category_id === k.id).reduce((s, e) => s + value(e), 0) }))
+    .map((k) => ({ id: k.id, emoji: k.emoji, label: k.name + (ui.statArea === 'all' && c.visAreas.length > 1 ? ` · ${c.areaById.get(k.area_id)?.name || ''}` : ''), v: inPeriod.filter((e) => e.category_id === k.id).reduce((s, e) => s + pv(e), 0) }))
     .filter((r) => r.v).sort((a, b) => b.v - a.v);
   html += `<div class="card"><h2>Nach Kategorie</h2>${catRows.length ? bars(catRows) : '<p class="muted">Keine Ausgaben im Zeitraum.</p>'}</div>`;
 
   if (ui.statMode === 'total') {
     const people = c.d.members.map((m) => {
       let paid = 0, share = 0;
-      for (const e of inPeriod) { if (e.payer_id === m.id) paid += toCents(e.amount_eur); const s = computeShares(e); if (s.ok) share += s.shares[m.id] || 0; }
+      for (const e of inPeriod) { const f = frac(e); if (e.payer_id === m.id) paid += toCents(e.amount_eur) * f; const s = computeShares(e); if (s.ok) share += (s.shares[m.id] || 0) * f; }
       return { m, paid, share };
     }).filter((p) => p.paid || p.share);
     if (people.length) {
@@ -410,7 +415,7 @@ function viewStats(c) {
   // Verlauf der letzten 12 Monate
   const now = new Date();
   const last12 = Array.from({ length: 12 }, (_, i) => isoDate(new Date(now.getFullYear(), now.getMonth() - 11 + i, 1)).slice(0, 7));
-  const perMonth = last12.map((m) => base.filter((e) => e.date.startsWith(m)).reduce((s, e) => s + value(e), 0));
+  const perMonth = last12.map((m) => base.reduce((s, e) => s + value(e) * spreadParts(e).reduce((t, [ym, f]) => t + (ym === m ? f : 0), 0), 0));
   const maxM = Math.max(1, ...perMonth);
   if (perMonth.some(Boolean)) {
     html += `<div class="card"><h2>Letzte 12 Monate</h2><div class="months">${last12.map((m, i) => `<button class="m" style="border:0;background:none;padding:0" data-action="stat-month" data-v="${m}" title="${monthName(m)}: ${fmtC(perMonth[i])}">
@@ -535,11 +540,11 @@ function openExpense(id) {
     category_id: e.category_id, title: e.title || '', payer_id: e.payer_id, date: e.date,
     split_mode: e.split_mode, participants: new Set(Object.keys(e.splits || {})),
     values: Object.fromEntries(Object.entries(e.splits || {}).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, numStr(Number(v), 4)])),
-    touched: true, recur: e.recur ? { ...e.recur } : null, recur_parent: e.recur_parent,
+    touched: true, recur: e.recur ? { ...e.recur } : null, recur_parent: e.recur_parent, spread: Number(e.spread_months) || 1, hadSpread: e.spread_months != null,
   } : {
     amount: '', currency: lastCurrency(), rate: 1, rateInfo: '',
     category_id: c.visCats.some((k) => k.id === lastCat) ? lastCat : null, title: '', payer_id: c.me?.id, date: today(),
-    split_mode: 'equal', participants: new Set(), values: {}, touched: false, recur: null,
+    split_mode: 'equal', participants: new Set(), values: {}, touched: false, recur: null, spread: 1, hadSpread: false,
   };
   if (!e && draft.category_id) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
   const parent = e?.recur_parent ? c.d.expenses.find((x) => x.id === e.recur_parent) : null;
@@ -575,6 +580,10 @@ function openExpense(id) {
       <div id="x-recur-until" class="row ${draft.recur ? '' : 'hidden'}" style="margin-top:6px"><span class="muted small" style="white-space:nowrap">Endet am (optional)</span><input type="date" id="x-until" value="${draft.recur?.until || ''}"></div>
       <p id="x-recur-hint" class="muted small ${draft.recur ? '' : 'hidden'}" style="margin:6px 0 0">Ab dem Datum wird die Ausgabe automatisch zu jedem Termin mit denselben Einstellungen eingetragen (bei Fremdwährung zum dann aktuellen Kurs).</p>
     </div>`}
+    <div><label class="f">In der Statistik verteilen</label>
+      <select id="x-spread">${[[1, 'Nicht verteilen (nur im Buchungsmonat)'], [3, 'Auf 3 Monate'], [6, 'Auf 6 Monate'], [12, 'Auf 12 Monate (1 Jahr)'], [24, 'Auf 24 Monate']].map(([n, l]) => `<option value="${n}" ${draft.spread === n ? 'selected' : ''}>${l}</option>`).join('')}${[1, 3, 6, 12, 24].includes(draft.spread) ? '' : `<option value="${draft.spread}" selected>Auf ${draft.spread} Monate</option>`}</select>
+      <p class="muted small" style="margin:4px 0 0">Z. B. Versicherung: In der Monatsstatistik zählt dann jeden Monat ein Teil. Für den Saldo zählt der volle Betrag sofort.</p>
+    </div>
     <div>
       <label class="f">Aufteilung</label>
       <div class="seg" id="x-mode">
@@ -675,6 +684,7 @@ function openExpense(id) {
     q('#x-rate').oninput = (ev) => { const r = parseNum(ev.target.value); if (r > 0) { draft.rate = r; draft.rateInfo = 'eigener Kurs'; update(); } };
     q('#x-title').oninput = (ev) => (draft.title = ev.target.value);
     q('#x-date').onchange = (ev) => (draft.date = ev.target.value);
+    q('#x-spread').onchange = (ev) => (draft.spread = Number(ev.target.value) || 1);
     q('#x-payer').onchange = (ev) => { draft.payer_id = ev.target.value; };
     q('#x-cats').onclick = (ev) => {
       const b = ev.target.closest('[data-cat]');
@@ -717,6 +727,8 @@ function openExpense(id) {
         amount: Math.round(x.amount * 100) / 100, currency: draft.currency, rate: x.rate, amount_eur: x.amount_eur,
         payer_id: draft.payer_id, split_mode: draft.split_mode, splits: x.splits, date: draft.date || today(),
         recur: draft.recur_parent ? null : draft.recur, recur_parent: draft.recur_parent || null,
+        // nur mitsenden, wenn benutzt (die Spalte gibt es erst nach dem Datenbank-Update)
+        spread_months: draft.spread > 1 ? draft.spread : draft.hadSpread ? null : undefined,
       };
       localStorage.setItem('hk-last-cat', draft.category_id);
       q('#x-save').disabled = true;

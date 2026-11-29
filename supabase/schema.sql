@@ -71,6 +71,8 @@ create table if not exists haushalt.expenses (
   created_by uuid default auth.uid() references auth.users on delete set null,
   created_at timestamptz not null default now()
 );
+-- Auf mehrere Monate verteilen (nur Statistik), ergänzt nach der ersten Version
+alter table haushalt.expenses add column if not exists spread_months int check (spread_months between 1 and 120);
 create unique index if not exists expenses_recur_once on haushalt.expenses (recur_parent, date) where recur_parent is not null;
 create index if not exists expenses_household on haushalt.expenses (household_id, date);
 

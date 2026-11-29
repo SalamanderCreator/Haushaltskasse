@@ -7,6 +7,7 @@ Gemeinsame Ausgaben aufschreiben, aufteilen und ausgleichen – ähnlich wie Tri
 - **Schnell eintragen**: Betrag + Kategorie genügt. Name optional, Zahler ist automatisch, wer einträgt (änderbar)
 - **Aufteilung** gleich, in **Prozent** oder als **Betrag**: einzelne Werte eintragen, der Rest wird auf die übrigen verteilt
 - **Fremdwährungen** mit aktuellem Kurs in Euro umgerechnet (EZB-Kurse über frankfurter.dev, Ersatz open.er-api.com). Der Kurs wird beim Eintragen gespeichert und ist änderbar
+- **Auf Monate verteilen** (z. B. Jahresversicherung je 1/12 pro Monat in der Statistik)
 - **Wiederkehrende Kosten**: monatlich, alle 4 Wochen, wöchentlich, jährlich oder eigener Turnus, optional mit Enddatum
 - **Salden** gesamt und je Bereich, mit möglichst wenigen Ausgleichszahlungen und Knopf zum **virtuellen Ausgleichen**
 - **Statistik** je Bereich, je Kategorie, je Person und Monat, wahlweise Gesamtausgaben oder „mein Anteil“

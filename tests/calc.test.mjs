@@ -67,3 +67,13 @@ test('Erstattung (negativer Betrag) mit Beträgen je Person', () => {
   const bal = computeBalances(['a', 'b'], [{ amount_eur: -17.99, payer_id: 'a', rate: 1, amount: -17.99, split_mode: 'amount', splits: { a: -9, b: -8.99 } }], []);
   assert.deepEqual(bal, { a: -899, b: 899 });
 });
+
+test('Auf 12 Monate verteilen', async () => {
+  const { spreadParts } = await import('../calc.js');
+  const p = spreadParts({ date: '2026-03-15', spread_months: 12 });
+  assert.equal(p.length, 12);
+  assert.equal(p[0][0], '2026-03');
+  assert.equal(p[11][0], '2027-02');
+  assert.ok(Math.abs(p.reduce((s, [, f]) => s + f, 0) - 1) < 1e-9);
+  assert.deepEqual(spreadParts({ date: '2026-03-15' }), [['2026-03', 1]]);
+});
