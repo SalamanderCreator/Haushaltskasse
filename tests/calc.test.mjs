@@ -59,3 +59,11 @@ test('Wiederholung alle 4 Wochen und Ende', () => {
   assert.deepEqual(dueOccurrences('2026-10-01', { every: 4, unit: 'week' }, '2026-11-29'), ['2026-10-29', '2026-11-26']);
   assert.deepEqual(dueOccurrences('2026-10-01', { every: 4, unit: 'week', until: '2026-11-01' }, '2026-11-29'), ['2026-10-29']);
 });
+
+test('Erstattung (negativer Betrag) mit Beträgen je Person', () => {
+  const r = computeShares({ amount: -17.99, rate: 1, amount_eur: -17.99, split_mode: 'amount', splits: { a: -9, b: -8.99 } });
+  assert.ok(r.ok);
+  assert.deepEqual(r.shares, { a: -900, b: -899 });
+  const bal = computeBalances(['a', 'b'], [{ amount_eur: -17.99, payer_id: 'a', rate: 1, amount: -17.99, split_mode: 'amount', splits: { a: -9, b: -8.99 } }], []);
+  assert.deepEqual(bal, { a: -899, b: 899 });
+});

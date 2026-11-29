@@ -11,6 +11,7 @@ Gemeinsame Ausgaben aufschreiben, aufteilen und ausgleichen – ähnlich wie Tri
 - **Salden** gesamt und je Bereich, mit möglichst wenigen Ausgleichszahlungen und Knopf zum **virtuellen Ausgleichen**
 - **Statistik** je Bereich, je Kategorie, je Person und Monat, wahlweise Gesamtausgaben oder „mein Anteil“
 - Läuft als **Web-App** (am Handy „Zum Startbildschirm hinzufügen“), funktioniert auch offline
+- **Tricount-Import** (CSV-Export je Bereich, Personen und Kategorien werden zugeordnet, Duplikate übersprungen)
 - Export / Import als JSON
 
 ## Betrieb

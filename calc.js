@@ -25,6 +25,16 @@ const isBlank = (v) => v === null || v === undefined || v === '' || Number.isNaN
  * Rückgabe: { ok, error, shares: {memberId: cents} }
  */
 export function computeShares(exp) {
+  // Erstattung / Einnahme (negativer Betrag): wie eine Ausgabe rechnen und das Vorzeichen umdrehen
+  if (toCents(exp.amount_eur) < 0) {
+    const flip = (v) => (exp.split_mode === 'amount' && !isBlank(v) ? -parseNum(v) : v);
+    const r = computeShares({
+      ...exp, amount: -Number(exp.amount), amount_eur: -Number(exp.amount_eur),
+      splits: Object.fromEntries(Object.entries(exp.splits || {}).map(([k, v]) => [k, flip(v)])),
+    });
+    for (const k of Object.keys(r.shares)) r.shares[k] = -r.shares[k];
+    return r;
+  }
   const ids = Object.keys(exp.splits || {});
   const total = toCents(exp.amount_eur);
   const shares = {};

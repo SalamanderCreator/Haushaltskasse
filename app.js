@@ -1,6 +1,7 @@
 import { Store, uid, cloudConfigured } from './store.js';
 import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel } from './calc.js';
 import { getRate, CURRENCIES } from './fx.js';
+import { readTricount, splitCategory, similarName, KEYWORD_RULES } from './tricount.js';
 
 const store = new Store();
 const ui = {
@@ -411,6 +412,7 @@ function viewSettings(c) {
   html += `<div class="card"><h2>Daten</h2><div class="stack">
     <p class="small muted" style="margin:0">${cloud ? `☁️ Synchronisiert über alle Geräte. Angemeldet als ${esc(store.adapter.user?.email || '')}.` : '📱 Daten liegen nur auf diesem Gerät (kein Sync eingerichtet). Sichere sie ab und zu per Export.'}</p>
     <div class="row wrap">
+      <button class="btn sm" data-action="tricount">📥 Tricount-Import (CSV)</button>
       <button class="btn sm" data-action="export">⬇️ Export (JSON)</button>
       <label class="btn sm" style="display:inline-flex;align-items:center">⬆️ Import<input type="file" accept="application/json,.json" data-change="import" hidden></label>
       ${cloud ? '<button class="btn sm ghost" data-action="logout">Abmelden</button>' : ''}
@@ -574,18 +576,18 @@ function openExpense(id) {
         conv.textContent = (x.amount && x.rate ? `≈ ${fmt(x.amount_eur)} · ` : '') + (draft.rateInfo || '');
         if (document.activeElement !== q('#x-rate')) q('#x-rate').value = draft.rate ? numStr(draft.rate, 6) : '';
       } else conv.textContent = '';
-      const res = x.amount > 0 ? computeShares(x) : { ok: false, shares: {} };
+      const res = x.amount ? computeShares(x) : { ok: false, shares: {} };
       for (const m of c.d.members) {
         const s = q(`[data-s="${m.id}"]`);
         if (!s) continue;
         const cents = draft.participants.has(m.id) ? res.shares[m.id] : undefined;
-        s.textContent = cents !== undefined && x.amount > 0 ? fmtC(cents) : '';
+        s.textContent = cents !== undefined && x.amount ? fmtC(cents) : '';
         const v = q(`[data-v="${m.id}"]`);
-        if (v && cents !== undefined && x.amount > 0) {
+        if (v && cents !== undefined && x.amount) {
           v.placeholder = draft.split_mode === 'percent' ? numStr((cents / toCents(x.amount_eur)) * 100, 1) + ' %' : numStr(cents / 100 / x.rate);
         } else if (v) v.placeholder = draft.split_mode === 'percent' ? '%' : draft.currency;
       }
-      q('#x-err').textContent = x.amount > 0 && !res.ok ? res.error : '';
+      q('#x-err').textContent = x.amount && !res.ok ? res.error : '';
       return { x, res };
     };
     const loadRate = async () => {
@@ -640,7 +642,7 @@ function openExpense(id) {
     q('#exp-form').onsubmit = async (ev) => {
       ev.preventDefault();
       const { x, res } = update();
-      if (!(x.amount > 0)) return (q('#x-err').textContent = 'Bitte einen Betrag eingeben.');
+      if (!x.amount) return (q('#x-err').textContent = 'Bitte einen Betrag eingeben (negativ = Erstattung).');
       if (!draft.category_id) return (q('#x-err').textContent = 'Bitte eine Kategorie wählen.');
       if (!draft.payer_id) return (q('#x-err').textContent = 'Bitte auswählen, wer bezahlt hat.');
       if (!(x.rate > 0)) return (q('#x-err').textContent = 'Bitte einen Wechselkurs eintragen.');
@@ -691,6 +693,169 @@ function openSettle(from, to, cents) {
         await store.save('settlements', { from_id: f, to_id: t, amount_eur: Math.round(amt * 100) / 100, date: el.querySelector('#st-date').value || today(), note: el.querySelector('#st-note').value.trim() || null, area_id: areaId });
         closeSheet(); toast('Ausgleich eingetragen 🤝');
       } catch (err) { fail(err); }
+    };
+  });
+}
+
+
+// ---------- Tricount-Import ----------
+const GENERIC = new Set(['UNCATEGORIZED', 'OTHER']);
+function openTricountImport() {
+  const st = { data: null, area: null, persons: {}, cats: {}, keywords: true, fileName: '' };
+  const c0 = ctx();
+  st.area = c0.visAreas[0]?.id;
+  openSheet('Tricount-Import', `<div class="stack">
+    <p class="muted small" style="margin:0">In Tricount: Tricount öffnen → Einstellungen → Exportieren → CSV. Jede Datei wird in einen Bereich importiert. Einträge, die schon vorhanden sind, werden übersprungen. Du kannst also gefahrlos mehrmals importieren.</p>
+    <div><label class="f">CSV-Datei</label><input type="file" accept=".csv,text/csv,text/plain" id="tc-file"></div>
+    <div><label class="f">In Bereich</label><select id="tc-area">${c0.visAreas.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select></div>
+    <div id="tc-plan"></div></div>`, (el) => {
+    const q = (s) => el.querySelector(s);
+
+    const defaults = () => {
+      const c = ctx();
+      const names = new Set([...st.data.people, ...st.data.entries.map((e) => e.paid_by).filter(Boolean)]);
+      st.persons = {};
+      for (const n of names) st.persons[n] = c.d.members.find((m) => similarName(m.name, n) && m.name.toLowerCase().startsWith(n.toLowerCase().slice(0, 3)))?.id || 'new';
+      st.cats = {};
+      const areaCats = c.d.categories.filter((k) => k.area_id === st.area);
+      for (const raw of Object.keys(st.data.categories)) {
+        const [name] = splitCategory(raw);
+        st.cats[raw] = areaCats.find((k) => similarName(k.name, name))?.id || 'new';
+      }
+    };
+
+    // Alles berechnen, ohne zu speichern
+    const plan = () => {
+      const c = ctx();
+      const areaCats = c.d.categories.filter((k) => k.area_id === st.area);
+      const newCats = new Map(); // name -> emoji
+      const catRef = {};
+      for (const [raw, v] of Object.entries(st.cats)) {
+        if (v !== 'new') { catRef[raw] = { id: v }; continue; }
+        const [name, emoji] = splitCategory(raw);
+        const existing = areaCats.find((k) => similarName(k.name, name));
+        if (existing) { catRef[raw] = { id: existing.id }; continue; }
+        if (!newCats.has(name)) newCats.set(name, emoji);
+        catRef[raw] = { name };
+      }
+      const findByName = (name) => {
+        const ex = areaCats.find((k) => similarName(k.name, name));
+        if (ex) return { id: ex.id };
+        for (const n of newCats.keys()) if (similarName(n, name)) return { name: n };
+        return null;
+      };
+      const areaCatIds = new Set(areaCats.map((k) => k.id));
+      const keyOf = (date, amt, title) => `${date}|${Number(amt).toFixed(2)}|${String(title || '').toLowerCase().trim()}`;
+      const existing = new Map();
+      for (const e of c.d.expenses) if (areaCatIds.has(e.category_id)) { const k = keyOf(e.date, e.amount_eur, e.title); existing.set(k, (existing.get(k) || 0) + 1); }
+      const rows = [];
+      let dupes = 0, zero = 0, byKeyword = 0;
+      const bal = {};
+      for (const e of st.data.entries) {
+        if (!e.total || !Object.keys(e.shares).length) { zero++; continue; }
+        const k = keyOf(e.date, e.total, e.description);
+        if (existing.get(k) > 0) { existing.set(k, existing.get(k) - 1); dupes++; continue; }
+        let ref = catRef[e.category];
+        if (st.keywords && GENERIC.has(e.category)) {
+          const rule = KEYWORD_RULES.find(([re]) => re.test(e.description));
+          const hit = rule && findByName(rule[1]);
+          if (hit) { ref = hit; byKeyword++; }
+        }
+        rows.push({ e, ref });
+        bal[e.paid_by] = (bal[e.paid_by] || 0) + toCents(e.total);
+        for (const [p, v] of Object.entries(e.shares)) bal[p] = (bal[p] || 0) - toCents(v);
+      }
+      return { rows, dupes, zero, byKeyword, newCats, bal };
+    };
+
+    const renderPlan = () => {
+      const box = q('#tc-plan');
+      if (!st.data) { box.innerHTML = ''; return; }
+      const c = ctx();
+      const p = plan();
+      const areaCats = c.d.categories.filter((k) => k.area_id === st.area);
+      const area = c.areaById.get(st.area);
+      box.innerHTML = `
+        <div class="card" style="margin:0 0 12px"><h2>Personen</h2>
+          ${Object.keys(st.persons).map((n) => `<div class="row" style="margin-bottom:6px"><span class="grow">${esc(n)} <span class="muted">→</span></span>
+            <select data-person="${esc(n)}" style="width:55%">${c.d.members.map((m) => `<option value="${m.id}" ${st.persons[n] === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}<option value="new" ${st.persons[n] === 'new' ? 'selected' : ''}>＋ neu anlegen</option></select></div>`).join('')}
+          <p class="muted small" style="margin:4px 0 0">Neue Personen werden dem Bereich ${esc(area?.name)} zugeordnet.</p>
+        </div>
+        <div class="card" style="margin:0 0 12px"><h2>Kategorien</h2>
+          ${Object.entries(st.data.categories).sort((a, b) => b[1] - a[1]).map(([raw, n]) => {
+            const [name, emoji] = splitCategory(raw);
+            return `<div class="row" style="margin-bottom:6px"><span class="grow small">${esc(raw === 'UNCATEGORIZED' ? 'ohne Kategorie' : raw)} <span class="muted">(${n})</span></span>
+            <select data-cat="${esc(raw)}" style="width:55%">${areaCats.map((k) => `<option value="${k.id}" ${st.cats[raw] === k.id ? 'selected' : ''}>${esc(k.emoji)} ${esc(k.name)}</option>`).join('')}<option value="new" ${st.cats[raw] === 'new' ? 'selected' : ''}>＋ neu: ${esc(emoji)} ${esc(name)}</option></select></div>`;
+          }).join('')}
+          <label class="row small" style="margin-top:8px"><input type="checkbox" id="tc-kw" ${st.keywords ? 'checked' : ''}> Einträge ohne Kategorie nach Stichwort zuordnen (z. B. Lidl → Lebensmittel, Tanken → Tanken)</label>
+        </div>
+        <div class="card" style="margin:0 0 12px"><h2>Vorschau</h2>
+          <p style="margin:0 0 6px"><b>${p.rows.length}</b> Einträge werden importiert${p.byKeyword ? `, davon ${p.byKeyword} per Stichwort einsortiert` : ''}.</p>
+          ${p.dupes ? `<p class="muted small" style="margin:0 0 6px">${p.dupes} sind schon vorhanden und werden übersprungen.</p>` : ''}
+          ${p.zero ? `<p class="muted small" style="margin:0 0 6px">${p.zero} Einträge mit 0 € werden übersprungen.</p>` : ''}
+          ${p.newCats.size ? `<p class="muted small" style="margin:0 0 6px">Neue Kategorien: ${[...p.newCats].map(([n, e]) => esc(e + ' ' + n)).join(', ')}</p>` : ''}
+          ${Object.keys(p.bal).length ? `<p class="small" style="margin:8px 0 0">Saldo aus dieser Datei (sollte zu Tricount passen): ${Object.entries(p.bal).map(([n, v]) => `<b>${esc(n)}</b> <span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${fmtC(v)}</span>`).join(' · ')}</p>` : ''}
+        </div>
+        <div class="err" id="tc-err"></div>
+        <button class="btn primary block" id="tc-go" ${p.rows.length ? '' : 'disabled'}>${p.rows.length} Einträge importieren</button>`;
+      box.querySelectorAll('[data-person]').forEach((s) => (s.onchange = () => { st.persons[s.dataset.person] = s.value; renderPlan(); }));
+      box.querySelectorAll('[data-cat]').forEach((s) => (s.onchange = () => { st.cats[s.dataset.cat] = s.value; renderPlan(); }));
+      q('#tc-kw').onchange = (ev) => { st.keywords = ev.target.checked; renderPlan(); };
+      q('#tc-go').onclick = () => run().catch((err) => { q('#tc-go').disabled = false; q('#tc-go').textContent = 'Erneut versuchen'; fail(err); });
+    };
+
+    const run = async () => {
+      const btn = q('#tc-go');
+      btn.disabled = true; btn.textContent = 'Importiere …';
+      // 1. Personen
+      const memberOf = {};
+      for (const [n, v] of Object.entries(st.persons)) {
+        if (v === 'new') {
+          const m = await store.save('members', { name: n, area_ids: [st.area], role: 'member' });
+          memberOf[n] = m.id;
+        } else {
+          memberOf[n] = v;
+          const m = store.data.members.find((x) => x.id === v);
+          if (m && !(m.area_ids || []).includes(st.area)) await store.save('members', { ...m, area_ids: [...(m.area_ids || []), st.area] });
+        }
+      }
+      // 2. Kategorien
+      const p = plan();
+      const newCatId = {};
+      let sort = store.data.categories.length;
+      for (const [name, emoji] of p.newCats) {
+        const k = await store.save('categories', { area_id: st.area, name, emoji, sort: sort++ });
+        newCatId[name] = k.id;
+      }
+      // 3. Ausgaben
+      const rows = p.rows.map(({ e, ref }) => ({
+        category_id: ref.id || newCatId[ref.name], title: e.description || null,
+        amount: e.total, currency: 'EUR', rate: 1, amount_eur: e.total,
+        payer_id: memberOf[e.paid_by], split_mode: 'amount',
+        splits: Object.fromEntries(Object.entries(e.shares).map(([n, v]) => [memberOf[n], v])),
+        date: e.date, recur: null, recur_parent: null,
+      }));
+      const bad = rows.filter((r) => !r.payer_id || !r.category_id);
+      if (bad.length) throw new Error(`${bad.length} Einträge ohne Zahler oder Kategorie.`);
+      await store.bulkSave('expenses', rows, (done, all) => { btn.textContent = `Importiere … ${done}/${all}`; });
+      closeSheet();
+      toast(`${rows.length} Einträge importiert ✓`);
+    };
+
+    q('#tc-area').onchange = (ev) => { st.area = ev.target.value; if (st.data) defaults(); renderPlan(); };
+    q('#tc-file').onchange = async (ev) => {
+      const file = ev.target.files[0];
+      if (!file) return;
+      try {
+        st.data = readTricount(await file.text());
+        st.fileName = file.name;
+        const c = ctx();
+        const fn = file.name.toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u');
+        const guess = c.visAreas.find((a) => fn.includes(a.name.toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u')));
+        if (guess) { st.area = guess.id; q('#tc-area').value = guess.id; }
+        defaults();
+        renderPlan();
+      } catch (err) { st.data = null; renderPlan(); fail(err); }
     };
   });
 }
@@ -772,6 +937,7 @@ const actions = {
     if (store.data.expenses.some((e) => e.category_id === el.dataset.id)) throw new Error('Diese Kategorie hat noch Ausgaben. Ordne sie stattdessen einem anderen Bereich zu oder benenne sie um.');
     return store.remove('categories', el.dataset.id);
   },
+  tricount: () => openTricountImport(),
   export: () => {
     const blob = new Blob([store.exportJson()], { type: 'application/json' });
     const a = document.createElement('a');

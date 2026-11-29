@@ -43,6 +43,14 @@ class LocalAdapter {
     if (i >= 0) list[i] = { ...list[i], ...row }; else list.push(row);
     this.persist();
   }
+  async upsertMany(table, rows) {
+    const list = this.db[table];
+    for (const row of rows) {
+      const i = list.findIndex((r) => r.id === row.id);
+      if (i >= 0) list[i] = { ...list[i], ...row }; else list.push(row);
+    }
+    this.persist();
+  }
   async insertIfMissing(table, row) {
     if (table === 'expenses' && this.db.expenses.some((e) => e.recur_parent === row.recur_parent && e.date === row.date)) return;
     await this.upsert(table, row);
@@ -102,6 +110,7 @@ class CloudAdapter {
     return Object.fromEntries(TABLES.map((t, i) => [t, this.check(res[i])]));
   }
   async upsert(table, row) { this.check(await this.sb.from(table).upsert(row)); }
+  async upsertMany(table, rows) { this.check(await this.sb.from(table).upsert(rows)); }
   async insertIfMissing(table, row) {
     const { error } = await this.sb.from(table).insert(row);
     if (error && error.code !== '23505') throw new Error(error.message); // 23505 = schon vorhanden
@@ -190,6 +199,17 @@ export class Store {
       this.emit();
       throw e;
     }
+    return clean;
+  }
+
+  /** Viele Zeilen auf einmal speichern (z. B. Import), danach einmal neu laden. */
+  async bulkSave(table, rows, onProgress) {
+    const clean = rows.map((r) => pick(table, { household_id: this.hid, ...r, id: r.id || uid() }));
+    for (let i = 0; i < clean.length; i += 200) {
+      await this.adapter.upsertMany(table, clean.slice(i, i + 200));
+      onProgress?.(Math.min(i + 200, clean.length), clean.length);
+    }
+    await this.reload();
     return clean;
   }
 
