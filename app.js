@@ -575,10 +575,11 @@ function openExpense(id) {
   if (!e && draft.category_id) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
   const parent = e?.recur_parent ? c.d.expenses.find((x) => x.id === e.recur_parent) : null;
 
-  // meistgenutzte Kategorien (nach Anzahl Einträgen)
-  const useCount = new Map();
-  for (const x of c.exps) useCount.set(x.category_id, (useCount.get(x.category_id) || 0) + 1);
-  const topCats = c.visCats.filter((k) => useCount.get(k.id)).sort((a, b) => useCount.get(b.id) - useCount.get(a.id)).slice(0, 10);
+  // zuletzt am häufigsten genutzte Kategorien: Häufigkeit in den letzten 40 Einträgen, bei Gleichstand die zuletzt benutzte zuerst
+  const recent = [...c.exps].filter((x) => !x.recur_parent).sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 40);
+  const useCount = new Map(), lastUse = new Map();
+  recent.forEach((x, i) => { useCount.set(x.category_id, (useCount.get(x.category_id) || 0) + 1); if (!lastUse.has(x.category_id)) lastUse.set(x.category_id, i); });
+  const topCats = c.visCats.filter((k) => useCount.get(k.id)).sort((a, b) => useCount.get(b.id) - useCount.get(a.id) || lastUse.get(a.id) - lastUse.get(b.id)).slice(0, 5);
 
   const catGrid = () => c.visAreas.map((a) => {
     const cats = c.visCats.filter((k) => k.area_id === a.id);
@@ -588,8 +589,6 @@ function openExpense(id) {
 
   const body = `
   <form id="exp-form" class="stack" autocomplete="off">
-    ${topCats.length ? `<div><label class="f">Häufig</label><div class="topcats">${topCats.map((k) => { const a = c.areaById.get(k.area_id); return `<button type="button" class="topcat ${k.id === draft.category_id ? 'on' : ''}" data-cat="${k.id}" title="${esc(k.name)}"><span class="e">${esc(k.emoji)}</span><span class="a">${esc(a?.emoji || '')} ${esc(a?.name || '')}</span></button>`; }).join('')}</div></div>` : ''}
-    ${e ? '' : '<button type="button" class="btn sm ghost" id="x-transfer" style="align-self:flex-start">🤝 Stattdessen Geldtransfer eintragen</button>'}
     ${parent ? `<div class="card small" style="margin:0">🔁 Teil der Wiederholung „${esc(parent.title || c.catById.get(parent.category_id)?.name || '')}“ (${recurLabel(parent.recur)}). Änderungen gelten nur für diesen Termin. <button type="button" class="btn sm" data-open="${parent.id}">Vorlage bearbeiten</button></div>` : ''}
     <div>
       <div class="amount-row">
@@ -599,7 +598,8 @@ function openExpense(id) {
       <div class="conv" id="x-conv"></div>
       <div id="x-rate-box" class="row hidden small" style="margin-top:4px"><span class="muted">1 <span id="x-cur-l"></span> =</span><input id="x-rate" inputmode="decimal" style="width:120px;min-height:34px;padding:4px 8px"><span class="muted">€</span></div>
     </div>
-    <div><label class="f">Kategorie</label><div id="x-cats">${catGrid()}</div></div>
+    ${topCats.length ? `<div><div class="topcats">${topCats.map((k) => { const a = c.areaById.get(k.area_id); return `<button type="button" class="topcat ${k.id === draft.category_id ? 'on' : ''}" data-cat="${k.id}" title="${esc(k.name)}"><span class="e">${esc(k.emoji)}</span><span class="a">${esc(a?.emoji || '')} ${esc(a?.name || '')}</span></button>`; }).join('')}</div></div>` : ''}
+    <div><label class="f">Alle Kategorien</label><div id="x-cats">${catGrid()}</div></div>
     <div><label class="f">Name (optional)</label><input id="x-title" value="${esc(draft.title)}" placeholder="z. B. Wocheneinkauf"></div>
     <div class="row">
       <div class="grow"><label class="f">Bezahlt von</label><select id="x-payer"></select></div>
@@ -626,6 +626,7 @@ function openExpense(id) {
       <div class="err" id="x-err"></div>
     </div>
     <button class="btn primary block" id="x-save">Speichern</button>
+    ${e ? '' : '<button type="button" class="btn sm ghost" id="x-transfer" style="align-self:center">🤝 Stattdessen Geldtransfer eintragen</button>'}
     ${e ? `<button type="button" class="btn danger block" id="x-del" data-confirm="Wirklich löschen?">Löschen</button>` : ''}
   </form>`;
 
