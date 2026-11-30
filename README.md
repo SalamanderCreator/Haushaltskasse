@@ -6,12 +6,14 @@ Gemeinsame Ausgaben aufschreiben, aufteilen und ausgleichen – ähnlich wie Tri
 - **Personen** werden Bereichen zugeordnet und tragen dort automatisch die Kosten mit. So kann man jemanden nur zu „Vanlife“ einladen, auch wenn die Person selbst einen eigenen Haushalt hat (oder keinen)
 - **Schnell eintragen**: Betrag + Kategorie genügt. Name optional, Zahler ist automatisch, wer einträgt (änderbar)
 - **Aufteilung** gleich, in **Prozent** oder als **Betrag**: einzelne Werte eintragen, der Rest wird auf die übrigen verteilt
-- **Fremdwährungen** mit aktuellem Kurs in Euro umgerechnet (EZB-Kurse über frankfurter.dev, Ersatz open.er-api.com). Der Kurs wird beim Eintragen gespeichert und ist änderbar
+- **Fremdwährungen** mit aktuellem Kurs in Euro umgerechnet (EZB-Kurse über frankfurter.dev, Ersatz open.er-api.com). Der Kurs wird beim Eintragen gespeichert und ist änderbar. Ist kein Kurs erreichbar, warnt die App und man trägt den Kurs oder den Euro-Betrag selbst ein
 - **Auf Monate verteilen** (z. B. Jahresversicherung je 1/12 pro Monat in der Statistik)
 - **Wiederkehrende Kosten**: monatlich, alle 4 Wochen, wöchentlich, jährlich oder eigener Turnus, optional mit Enddatum
 - **Salden** gesamt und je Bereich, mit möglichst wenigen Ausgleichszahlungen und Knopf zum **virtuellen Ausgleichen**
 - **Statistik** je Bereich, je Kategorie, je Person und Monat, wahlweise Gesamtausgaben oder „mein Anteil“
 - Läuft als **Web-App** (am Handy „Zum Startbildschirm hinzufügen“), funktioniert auch offline
+- **Wartung** (z. B. Camper): TÜV, Reifen, Gasprüfung und weitere typische Intervalle, Ausgaben zuordnen, Fristen verlängern, Erinnerung einen Monat vorher (in der App, als Benachrichtigung und per Kalenderdatei). Ausgaben der Kategorie „Reparatur“ mit Verteilzeitraum erscheinen automatisch
+- **Suche** (🔍) in den Ausgaben nach Name, Kategorie, Person, Betrag oder Datum
 - **Tricount-Import** (CSV-Export je Bereich, Personen und Kategorien werden zugeordnet, Duplikate übersprungen)
 - Export / Import als JSON
 
@@ -35,6 +37,8 @@ Die Tabellen liegen im eigenen Schema `haushalt`. Deshalb kann man auch ein **be
 
 Danach meldet man sich per E-Mail an. Personen lädt man unter *Einstellungen → Personen → Einladungslink* ein: Person anlegen, Bereiche anhaken, Link schicken. Wer nur zu einem Bereich gehört, sieht auch nur dessen Ausgaben. Admins sehen alles.
 
+**Update für die Wartung:** Wer die Datenbank schon vorher eingerichtet hat, führt einmal [`supabase/update-wartung.sql`](supabase/update-wartung.sql) im SQL Editor aus.
+
 Daten aus dem lokalen Modus lassen sich per Export/Import in den gemeinsamen Haushalt übernehmen.
 
 ## Entwicklung
@@ -48,6 +52,7 @@ npm test       # Tests der Rechenlogik (Aufteilung, Salden, Wiederholungen)
 |---|---|
 | `calc.js` | Aufteilung, Salden, Ausgleichsvorschläge, Wiederholungstermine |
 | `fx.js` | Wechselkurse |
+| `maint.js` | Wartungsintervalle, Fälligkeiten, Kalenderdatei |
 | `store.js` | Datenhaltung lokal bzw. Supabase |
 | `app.js` | Oberfläche |
 | `supabase/schema.sql` | Tabellen, Zugriffsrechte, Einladungen |

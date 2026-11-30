@@ -88,6 +88,20 @@ create table if not exists haushalt.settlements (
   created_at timestamptz not null default now()
 );
 
+-- Wartungsintervalle (z. B. Camper), ergänzt später
+create table if not exists haushalt.maintenance (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references haushalt.households on delete cascade,
+  area_id uuid references haushalt.areas on delete set null,
+  name text not null,
+  emoji text not null default '🔧',
+  interval_months int not null default 12 check (interval_months between 1 and 240),
+  note text,
+  events jsonb not null default '[]',
+  sort int not null default 0,
+  created_at timestamptz not null default now()
+);
+
 -- ---------- Hilfsfunktionen für die Rechte ----------
 create or replace function haushalt.is_member(hh uuid) returns boolean
 language sql stable security definer set search_path = haushalt, public as $$
@@ -121,6 +135,7 @@ alter table haushalt.areas enable row level security;
 alter table haushalt.categories enable row level security;
 alter table haushalt.expenses enable row level security;
 alter table haushalt.settlements enable row level security;
+alter table haushalt.maintenance enable row level security;
 
 drop policy if exists hh_select on haushalt.households;
 drop policy if exists hh_update on haushalt.households;
@@ -153,6 +168,11 @@ create policy e_all on haushalt.expenses for all
 
 drop policy if exists s_all on haushalt.settlements;
 create policy s_all on haushalt.settlements for all
+  using (haushalt.is_member(household_id) and (area_id is null or haushalt.can_see_area(area_id)))
+  with check (haushalt.is_member(household_id) and (area_id is null or haushalt.can_see_area(area_id)));
+
+drop policy if exists w_all on haushalt.maintenance;
+create policy w_all on haushalt.maintenance for all
   using (haushalt.is_member(household_id) and (area_id is null or haushalt.can_see_area(area_id)))
   with check (haushalt.is_member(household_id) and (area_id is null or haushalt.can_see_area(area_id)));
 
@@ -206,4 +226,7 @@ grant execute on function haushalt.create_household(text, text), haushalt.invite
 -- ---------- Live-Aktualisierung ----------
 do $$ begin
   alter publication supabase_realtime add table haushalt.households, haushalt.members, haushalt.areas, haushalt.categories, haushalt.expenses, haushalt.settlements;
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table haushalt.maintenance;
 exception when duplicate_object then null; end $$;

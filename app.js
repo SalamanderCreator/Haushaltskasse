@@ -1,6 +1,7 @@
 import { Store, uid, cloudConfigured } from './store.js';
 import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel, roundHalfEven, spreadParts } from './calc.js';
 import { getRate, CURRENCIES } from './fx.js';
+import { addMonths, maintStatus, isRepairCategory, expenseMonths, remindDate, MAINT_PRESETS, icsFor } from './maint.js';
 import { readTricount, splitCategory, similarName, KEYWORD_RULES } from './tricount.js';
 
 const store = new Store();
@@ -11,6 +12,7 @@ const ui = {
   statArea: 'all',
   statPeriod: 'month0',
   statMode: 'total',
+  search: null, // null = Suche zu, sonst Suchtext
 };
 
 // ---------- Hilfen ----------
@@ -50,9 +52,10 @@ function ctx() {
   const visCats = d.categories.filter((c) => visAreaIds.has(c.area_id));
   const areaOf = (e) => catById.get(e.category_id)?.area_id;
   const exps = d.expenses.filter((e) => visAreaIds.has(areaOf(e)));
+  const maint = (d.maintenance || []).filter((w) => !w.area_id || visAreaIds.has(w.area_id));
   const t = today();
   return {
-    d, me, areaById, catById, memById, visAreas, visAreaIds, visCats, areaOf, exps,
+    d, me, areaById, catById, memById, visAreas, visAreaIds, visCats, areaOf, exps, maint,
     past: exps.filter((e) => e.date <= t),
     future: exps.filter((e) => e.date > t),
     name: (id) => (memById.get(id)?.name || 'Unbekannt') + (id === me?.id ? ' (ich)' : ''),
@@ -108,7 +111,9 @@ async function start() {
   if (!hs.length) return renderOnboarding();
   const last = localStorage.getItem('hk-last-household');
   await step('Daten werden geladen', store.open(hs.some((h) => h.id === last) ? last : hs[0].id));
+  notifyMaint();
 }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && store.hid) notifyMaint(); });
 
 store.on(() => { try { render(); } catch (e) { showStartError(e); } });
 
@@ -209,21 +214,24 @@ function renderOnboarding() {
 function render() {
   if (!store.hid) return;
   const c = ctx();
-  const views = { expenses: viewExpenses, balances: viewBalances, stats: viewStats, settings: viewSettings };
+  const hasMaint = showMaintTab(c);
+  const views = { expenses: viewExpenses, balances: viewBalances, stats: viewStats, settings: viewSettings, ...(hasMaint ? { maint: viewMaint } : {}) };
   const v = views[ui.view] ? ui.view : 'expenses';
+  const dueCount = hasMaint && !store.missing('maintenance') ? maintData(c).due.length : 0;
   const scroll = window.scrollY;
-  const tab = (id, ico, label) => `<button data-action="tab" data-v="${id}" class="${v === id ? 'on' : ''}"><span class="ico">${ico}</span>${label}</button>`;
+  const tab = (id, ico, label, badge = 0) => `<button data-action="tab" data-v="${id}" class="${v === id ? 'on' : ''}"><span class="ico">${ico}${badge ? `<span class="badge">${badge}</span>` : ''}</span>${label}</button>`;
   $('#app').innerHTML = `
     <div class="shell">
       <header class="top">
         <h1>${esc(store.household?.name || 'Haushalt')}</h1>
+        ${v === 'expenses' && ui.search === null ? '<button class="iconbtn" data-action="search-open" aria-label="Suchen" title="Suchen">🔍</button>' : ''}
         ${store.households.length > 1 ? `<select data-change="switch-household" style="width:auto;max-width:45%">${store.households.map((h) => `<option value="${h.id}" ${h.id === store.hid ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>` : ''}
       </header>
       ${views[v](c)}
     </div>
-    ${v === 'expenses' || v === 'balances' ? '<button class="fab" data-action="new-expense" aria-label="Ausgabe hinzufügen">+</button>' : ''}
+    ${(v === 'expenses' && ui.search === null) || v === 'balances' ? '<button class="fab" data-action="new-expense" aria-label="Ausgabe hinzufügen">+</button>' : ''}
     <nav class="tabs"><div class="inner">
-      ${tab('expenses', '🧾', 'Ausgaben')}${tab('balances', '⚖️', 'Salden')}${tab('stats', '📊', 'Statistik')}${tab('settings', '⚙️', 'Einstellungen')}
+      ${tab('expenses', '🧾', 'Ausgaben')}${tab('balances', '⚖️', 'Salden')}${tab('stats', '📊', 'Statistik')}${hasMaint ? tab('maint', '🔧', 'Wartung', dueCount) : ''}${tab('settings', '⚙️', 'Einstellungen')}
     </div></nav>`;
   window.scrollTo(0, scroll);
 }
@@ -262,6 +270,10 @@ function settlementItem(c, s) {
 }
 
 function viewExpenses(c) {
+  if (ui.search !== null) {
+    return `<div class="row" style="margin:8px 0"><input id="search" type="search" placeholder="Ausgaben durchsuchen" value="${esc(ui.search)}" autocomplete="off" enterkeyhint="search">
+      <button class="btn sm ghost" data-action="search-close">Fertig</button></div><div id="search-results">${searchResults(c)}</div>`;
+  }
   const inArea = (e) => ui.listArea === 'all' || c.areaOf(e) === ui.listArea;
   const list = c.past.filter(inArea).sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
   const planned = c.future.filter(inArea).sort((a, b) => a.date.localeCompare(b.date));
@@ -275,6 +287,7 @@ function viewExpenses(c) {
       <span class="grow"><div class="s">Mein Saldo</div><div class="big ${myBal > 0 ? 'pos' : myBal < 0 ? 'neg' : ''}">${myBal > 0 ? '+' : ''}${fmtC(myBal)}</div>
       <div class="s">${myBal > 0 ? 'Du bekommst Geld zurück' : myBal < 0 ? 'Du schuldest anderen Geld' : 'Alles ausgeglichen'}</div></span>
       <span class="muted">›</span></button>`;
+  html += maintBanner(c);
   html += areaChips(c, ui.listArea, 'listArea');
   if (!all.length && !planned.length) {
     html += `<div class="card center" style="min-height:200px"><div><div style="font-size:40px">🪙</div><p>Noch keine Ausgaben.</p><button class="btn primary" data-action="new-expense">Erste Ausgabe eintragen</button></div></div>`;
@@ -518,6 +531,391 @@ function viewSettings(c) {
   return html;
 }
 
+// ---------- Wartung ----------
+const fmtDate = (iso) => (iso ? new Date(iso + 'T12:00').toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '');
+const inDays = (days) => {
+  if (days < 0) return `seit ${-days} ${-days === 1 ? 'Tag' : 'Tagen'} überfällig`;
+  if (days === 0) return 'heute fällig';
+  if (days <= 60) return `in ${days} ${days === 1 ? 'Tag' : 'Tagen'}`;
+  const m = Math.round(days / 30.4);
+  return m < 24 ? `in ${m} Monaten` : `in ${numStr(days / 365, 1)} Jahren`;
+};
+const STATE_LABEL = { overdue: 'überfällig', soon: 'bald fällig', ok: 'ok', open: 'offen' };
+const monthsLabel = (n) => (n % 12 === 0 ? `${n / 12} ${n === 12 ? 'Jahr' : 'Jahre'}` : `${n} Monate`);
+
+/** Bereich, zu dem neue Wartungen gehören: „Camper“, sonst der erste sichtbare Bereich. */
+const maintArea = (c) => c.visAreas.find((a) => /camper|wohnmobil|van|bus|womo/i.test(a.name)) || c.visAreas[0];
+const showMaintTab = (c) => c.maint.length > 0 || c.visAreas.some((a) => /camper|wohnmobil|van|bus|womo/i.test(a.name));
+
+/** Wartungen inkl. automatisch erkannter Reparaturen mit Verteilzeitraum. */
+function maintData(c) {
+  const t = today();
+  const linked = new Set(c.maint.flatMap((w) => (w.events || []).map((ev) => ev.expense_id).filter(Boolean)));
+  const repairs = c.exps.filter((e) => !e.recur && isRepairCategory(c.catById.get(e.category_id)) && !linked.has(e.id))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  // Reparatur mit Verteilzeitraum (z. B. Reifen auf 48 Monate) = eigenes Intervall, auch ohne Zuordnung
+  const virtual = repairs.filter((e) => Number(e.spread_months) > 1).map((e) => {
+    const cat = c.catById.get(e.category_id);
+    return { id: 'auto-' + e.id, virtual: true, expense: e, name: e.title || cat?.name || 'Reparatur', emoji: cat?.emoji || '🛠️', interval_months: Number(e.spread_months), area_id: c.areaOf(e),
+      events: [{ id: 'auto', date: e.date, due: addMonths(e.date, Number(e.spread_months)), expense_id: e.id, kind: 'expense' }] };
+  });
+  const items = [...c.maint, ...virtual].map((w) => ({ ...w, st: maintStatus(w, t) }));
+  const order = { overdue: 0, soon: 1, ok: 2, open: 3 };
+  items.sort((a, b) => order[a.st.state] - order[b.st.state] || String(a.st.due || '').localeCompare(String(b.st.due || '')) || (a.sort ?? 0) - (b.sort ?? 0));
+  return { items, loose: repairs.filter((e) => !(Number(e.spread_months) > 1)), due: items.filter((w) => w.st.state === 'overdue' || w.st.state === 'soon') };
+}
+
+function maintRow(w) {
+  const st = w.st;
+  const sub = st.state === 'open' ? `alle ${monthsLabel(Number(w.interval_months))}` : `fällig ${fmtDate(st.due)} · ${inDays(st.days)}`;
+  return `<button class="item" data-action="maint-open" data-id="${w.id}">
+    <span class="emo">${esc(w.emoji || '🔧')}</span>
+    <span class="grow"><div class="t">${esc(w.name)}${w.virtual ? '<span class="tag">aus Ausgaben</span>' : ''}</div><div class="s">${sub}</div></span>
+    <span class="pill ${st.state}">${STATE_LABEL[st.state]}</span></button>`;
+}
+
+function viewMaint(c) {
+  if (store.missing('maintenance')) {
+    return `<div class="card stack"><h2>Wartung</h2><p>Für die Wartungsintervalle braucht die Datenbank ein kleines Update.</p>
+      <p class="small">Supabase → <b>SQL Editor</b> → <b>New query</b>: den Inhalt von <a href="https://github.com/SalamanderCreator/Haushaltskasse/blob/main/supabase/update-wartung.sql" target="_blank" rel="noopener">supabase/update-wartung.sql</a> einfügen und <b>Run</b>. Danach die App neu laden.</p></div>`;
+  }
+  const { items, loose, due } = maintData(c);
+  let html = '';
+  const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  html += `<div class="row wrap" style="margin:8px 0">
+    <button class="btn sm primary" data-action="maint-new">＋ Neu</button>
+    ${items.some((w) => w.st.due) ? '<button class="btn sm" data-action="maint-ics">📅 In Kalender</button>' : ''}
+    ${perm === 'default' ? '<button class="btn sm" data-action="maint-notify">🔔 Erinnerungen erlauben</button>' : ''}
+  </div>`;
+  if (!c.maint.length) {
+    html += `<div class="card stack"><p style="margin:0">Hier stehen TÜV, Reifen, Gasprüfung und andere Fristen. Einen Monat vor Ablauf erinnert dich die App.</p>
+      <button class="btn primary block" data-action="maint-presets">Typische Intervalle eintragen</button></div>`;
+  }
+  const sec = (title, list) => (list.length ? `<div class="day">${title}</div><div class="card" style="padding:4px 14px">${list.map(maintRow).join('')}</div>` : '');
+  html += sec('Fällig', due);
+  html += sec('Im Plan', items.filter((w) => w.st.state === 'ok'));
+  html += sec('Datum fehlt', items.filter((w) => w.st.state === 'open'));
+  if (loose.length) {
+    html += `<div class="day">Reparaturen ohne Intervall</div><div class="card" style="padding:4px 14px">${loose.slice(0, 15).map((e) => {
+      const cat = c.catById.get(e.category_id);
+      return `<button class="item" data-action="maint-loose" data-id="${e.id}"><span class="emo">${esc(cat?.emoji || '🛠️')}</span>
+        <span class="grow"><div class="t">${esc(e.title || cat?.name || 'Reparatur')}</div><div class="s">${fmtDate(e.date)} · antippen zum Zuordnen</div></span>
+        <span class="amt">${fmt(Number(e.amount_eur))}</span></button>`;
+    }).join('')}</div>`;
+  }
+  if (c.maint.length) html += `<p class="center muted small" style="min-height:0;padding:8px"><button class="btn sm ghost" data-action="maint-presets">Weitere typische Intervalle …</button></p>`;
+  if (perm === 'denied') html += '<p class="muted small">Benachrichtigungen sind für diese App im Browser blockiert. Die Erinnerung erscheint dann nur hier und unter „Ausgaben“. Tipp: „📅 In Kalender“ erinnert auch ohne App.</p>';
+  return html;
+}
+
+function maintBanner(c) {
+  if (store.missing('maintenance') || !c.maint.length) return '';
+  const { due } = maintData(c);
+  if (!due.length) return '';
+  return `<button class="card item warnbox" data-action="tab" data-v="maint" style="padding:12px 14px">
+    <span class="emo">🔧</span><span class="grow"><div class="t">${due.length === 1 ? 'Wartung fällig' : `${due.length} Wartungen fällig`}</div>
+    <div class="s">${due.slice(0, 3).map((w) => `${esc(w.name)} ${fmtDate(w.st.due)}`).join(' · ')}</div></span><span class="muted">›</span></button>`;
+}
+
+/** Systembenachrichtigung einmal je Wartung und Fälligkeit (wenn erlaubt). */
+async function notifyMaint() {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || store.missing('maintenance')) return;
+    const c = ctx();
+    const { due } = maintData(c);
+    const seen = new Set(JSON.parse(localStorage.getItem('hk-maint-notified') || '[]'));
+    const reg = await navigator.serviceWorker?.getRegistration?.();
+    for (const w of due) {
+      const key = `${w.id}|${w.st.due}`;
+      if (seen.has(key)) continue;
+      const title = `${w.emoji || '🔧'} ${w.name}`;
+      const body = w.st.state === 'overdue' ? `War fällig am ${fmtDate(w.st.due)}.` : `Läuft am ${fmtDate(w.st.due)} ab (${inDays(w.st.days)}).`;
+      if (reg?.showNotification) await reg.showNotification(title, { body, tag: key, icon: 'icon-192.png' }); else new Notification(title, { body, tag: key });
+      seen.add(key);
+    }
+    localStorage.setItem('hk-maint-notified', JSON.stringify([...seen].slice(-200)));
+  } catch (e) { console.warn('Benachrichtigung:', e); }
+}
+
+function findMaint(id) {
+  const c = ctx();
+  return maintData(c).items.find((w) => w.id === id) || null;
+}
+
+/** Automatisch erkannte Reparatur als echte Wartung speichern. */
+async function materializeMaint(w) {
+  if (!w.virtual) return w;
+  const row = await store.save('maintenance', { name: w.name, emoji: w.emoji, interval_months: w.interval_months, area_id: w.area_id, note: null,
+    events: [{ id: uid(), date: w.expense.date, due: addMonths(w.expense.date, w.interval_months), expense_id: w.expense.id, kind: 'expense' }], sort: store.data.maintenance.length });
+  return row;
+}
+
+function openMaintItem(id) {
+  const c = ctx();
+  const w = id ? findMaint(id) : null;
+  if (id && !w) return;
+  const area = w ? c.areaById.get(w.area_id) || maintArea(c) : maintArea(c);
+  const draft = { name: w?.name || '', emoji: w?.emoji || '🔧', interval: Number(w?.interval_months) || 12, area_id: area?.id || null, note: w?.note || '' };
+  const st = w?.st;
+  const events = w ? [...(w.events || [])].sort((a, b) => b.date.localeCompare(a.date)) : [];
+  const evRow = (ev) => {
+    const exp = ev.expense_id ? c.d.expenses.find((x) => x.id === ev.expense_id) : null;
+    const what = exp ? `🧾 ${esc(exp.title || c.catById.get(exp.category_id)?.name || 'Ausgabe')} · ${fmt(Number(exp.amount_eur))}` : ev.expense_id ? '🧾 Ausgabe gelöscht' : ev.kind === 'extend' ? '🔍 geprüft, verlängert' : '✅ erledigt';
+    return `<div class="item"><span class="grow"><div class="t" style="font-weight:500">${fmtDate(ev.date)} · ${what}</div><div class="s">gültig bis ${fmtDate(ev.due)}${ev.note ? ' · ' + esc(ev.note) : ''}</div></span>
+      ${w.virtual ? '' : `<button type="button" class="iconbtn" data-del-ev="${ev.id}" data-confirm="Löschen?" title="Eintrag löschen">🗑️</button>`}</div>`;
+  };
+  const body = `
+  ${w ? `<div class="card" style="margin:0 0 12px"><div class="row"><span class="grow"><div class="small muted">${st.state === 'open' ? 'Noch kein Datum' : 'Fällig am'}</div><div class="big" style="font-size:24px">${st.due ? fmtDate(st.due) : '–'}</div>
+      <div class="small muted">${st.due ? inDays(st.days) + ' · Erinnerung ab ' + fmtDate(remindDate(st.due)) : 'Trage ein, wann es zuletzt gemacht wurde, oder ordne eine Ausgabe zu.'}</div></span><span class="pill ${st.state}">${STATE_LABEL[st.state]}</span></div>
+    <div class="row wrap" style="margin-top:10px">
+      <button type="button" class="btn sm primary" id="w-done">✅ Erledigt / verlängern</button>
+      <button type="button" class="btn sm" id="w-assign">🧾 Ausgabe zuordnen</button>
+      ${st.due ? '<button type="button" class="btn sm" id="w-ics">📅 Kalender</button>' : ''}
+    </div></div>` : ''}
+  <form id="w-form" class="stack" autocomplete="off">
+    <div class="row"><button type="button" class="emo" id="w-emoji" style="border:0;font-size:26px;width:48px;height:48px">${esc(draft.emoji)}</button>
+      <div class="grow"><label class="f">Name</label><input id="w-name" value="${esc(draft.name)}" placeholder="z. B. Reifen" required></div></div>
+    <div class="row">
+      <div class="grow"><label class="f">Intervall</label><div class="row"><input id="w-int" type="number" min="1" max="240" value="${draft.interval}" style="width:90px"><span class="muted">Monate</span></div></div>
+      ${c.visAreas.length > 1 ? `<div class="grow"><label class="f">Bereich</label><select id="w-area">${c.visAreas.map((a) => `<option value="${a.id}" ${a.id === draft.area_id ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select></div>` : ''}
+    </div>
+    ${w ? '' : `<div><label class="f">Zuletzt erledigt am (optional, z. B. letzter TÜV)</label><input type="date" id="w-last"></div>`}
+    <div><label class="f">Notiz</label><textarea id="w-note" rows="2" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">${esc(draft.note)}</textarea></div>
+    <div class="err" id="w-err"></div>
+    <button class="btn primary block">Speichern</button>
+  </form>
+  ${events.length ? `<div class="day">Verlauf</div><div>${events.map(evRow).join('')}</div>` : ''}
+  ${w && !w.virtual ? '<button type="button" class="btn danger block" id="w-del" data-confirm="Wirklich löschen?" style="margin-top:16px">Wartung löschen</button>' : ''}`;
+
+  openSheet(w ? w.name : 'Neue Wartung', body, (el) => {
+    const q = (s) => el.querySelector(s);
+    q('#w-emoji').onclick = () => {
+      const keep = { ...draft, name: q('#w-name').value, interval: Number(q('#w-int').value) || draft.interval, note: q('#w-note').value };
+      emojiPicker(draft.emoji, async (emoji) => {
+        if (w && !w.virtual) { await store.save('maintenance', { ...c.maint.find((x) => x.id === w.id), emoji }).catch(fail); setTimeout(() => openMaintItem(w.id)); }
+        else { Object.assign(draft, keep, { emoji }); setTimeout(() => openMaintItem(id)); }
+      });
+    };
+    const getW = async () => (w.virtual ? materializeMaint(w) : w);
+    if (q('#w-done')) q('#w-done').onclick = async () => openMaintDone((await getW()).id);
+    if (q('#w-assign')) q('#w-assign').onclick = async () => openMaintAssign((await getW()).id);
+    if (q('#w-ics')) q('#w-ics').onclick = () => downloadIcs([{ ...w, due: st.due }], w.name);
+    el.querySelectorAll('[data-del-ev]').forEach((b) => armConfirm(b, async () => {
+      const row = c.maint.find((x) => x.id === w.id);
+      await store.save('maintenance', { ...row, events: (row.events || []).filter((ev) => ev.id !== b.dataset.delEv) }).catch(fail);
+      openMaintItem(w.id);
+    }));
+    if (q('#w-del')) armConfirm(q('#w-del'), async () => { closeSheet(); await store.remove('maintenance', w.id).catch(fail); toast('Gelöscht'); });
+    q('#w-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const name = q('#w-name').value.trim();
+      const interval = Math.round(Number(q('#w-int').value));
+      if (!name) return (q('#w-err').textContent = 'Bitte einen Namen eingeben.');
+      if (!(interval >= 1 && interval <= 240)) return (q('#w-err').textContent = 'Intervall: 1 bis 240 Monate.');
+      const base = w ? (w.virtual ? await materializeMaint(w) : c.maint.find((x) => x.id === w.id)) : { events: [], sort: store.data.maintenance.length };
+      const events = [...(base.events || [])];
+      const last = q('#w-last')?.value;
+      if (last) events.push({ id: uid(), date: last, due: addMonths(last, interval), kind: 'done' });
+      try {
+        const row = await store.save('maintenance', { ...base, name, emoji: draft.emoji, interval_months: interval, area_id: q('#w-area')?.value || draft.area_id, note: q('#w-note').value.trim() || null, events });
+        if (w) openMaintItem(row.id); else closeSheet();
+        toast(w ? 'Gespeichert' : 'Angelegt ✓');
+      } catch (err) { fail(err); }
+    };
+  }, { save: true });
+}
+
+/** Erledigt (neues Intervall ab Datum) oder geprüft (Frist verlängern). */
+function openMaintDone(id) {
+  const w = findMaint(id);
+  if (!w) return;
+  const interval = Number(w.interval_months) || 12;
+  let kind = 'done';
+  const body = `<form id="d-form" class="stack">
+    <div class="seg" id="d-kind"><button type="button" data-k="done" class="on">Erledigt / erneuert</button><button type="button" data-k="extend">Geprüft, verlängern</button></div>
+    <p class="muted small" id="d-hint" style="margin:6px 0 0"></p>
+    <div><label class="f">Datum</label><input type="date" id="d-date" value="${today()}" required></div>
+    <div><label class="f">Gültig bis</label><input type="date" id="d-due" required>
+      <div class="chips wrap" id="d-quick" style="margin-top:6px"></div></div>
+    <div><label class="f">Notiz (optional)</label><input id="d-note" placeholder="z. B. Profil 5 mm, DOT 2321"></div>
+    <button class="btn primary block">Speichern</button></form>`;
+  openSheet(`${w.emoji || '🔧'} ${w.name}`, body, (el) => {
+    const q = (s) => el.querySelector(s);
+    const sync = (resetDue = true) => {
+      el.querySelectorAll('#d-kind button').forEach((b) => b.classList.toggle('on', b.dataset.k === kind));
+      const from = kind === 'extend' && w.st.due && w.st.due > q('#d-date').value ? w.st.due : q('#d-date').value;
+      q('#d-hint').textContent = kind === 'done'
+        ? `Neues Intervall (${monthsLabel(interval)}) ab dem Datum, z. B. nach dem TÜV oder neuen Reifen.`
+        : `Die Frist wird verlängert${w.st.due ? `, ausgehend von ${fmtDate(from)}` : ''}, z. B. wenn du die Reifen geprüft hast.`;
+      const opts = kind === 'done' ? [interval] : [3, 6, 12, 24];
+      q('#d-quick').innerHTML = opts.map((n) => `<button type="button" class="chip" data-m="${n}">+${monthsLabel(n)}</button>`).join('');
+      el.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { q('#d-due').value = addMonths(from, Number(b.dataset.m)); }));
+      if (resetDue) q('#d-due').value = addMonths(from, kind === 'done' ? interval : 12);
+    };
+    q('#d-kind').onclick = (ev) => { const b = ev.target.closest('[data-k]'); if (b) { kind = b.dataset.k; sync(); } };
+    q('#d-date').onchange = () => sync();
+    sync();
+    q('#d-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const row = store.data.maintenance.find((x) => x.id === id);
+      const evt = { id: uid(), date: q('#d-date').value, due: q('#d-due').value, kind, note: q('#d-note').value.trim() || undefined };
+      try { await store.save('maintenance', { ...row, events: [...(row.events || []), evt] }); toast('Eingetragen ✓'); openMaintItem(id); } catch (err) { fail(err); }
+    };
+  });
+}
+
+/** Ausgabe einer Wartung zuordnen (auch für spätere Intervalle). */
+function openMaintAssign(id, preselect = null) {
+  const c = ctx();
+  const w = findMaint(id);
+  if (!w) return;
+  const linkedHere = new Set((w.events || []).map((ev) => ev.expense_id));
+  const linkedAny = new Set(c.maint.flatMap((x) => (x.events || []).map((ev) => ev.expense_id)));
+  const cands = c.exps.filter((e) => !e.recur && !linkedHere.has(e.id))
+    .map((e) => ({ e, score: (isRepairCategory(c.catById.get(e.category_id)) ? 2 : 0) + (c.areaOf(e) === w.area_id ? 1 : 0) - (linkedAny.has(e.id) ? 3 : 0) }))
+    .sort((a, b) => b.score - a.score || b.e.date.localeCompare(a.e.date));
+  let sel = preselect;
+  const rowHtml = ({ e }) => {
+    const cat = c.catById.get(e.category_id);
+    return `<button type="button" class="item ${sel === e.id ? 'sel' : ''}" data-pick="${e.id}"><span class="emo">${esc(cat?.emoji || '❔')}</span>
+      <span class="grow"><div class="t">${esc(e.title || cat?.name || 'Ausgabe')}</div><div class="s">${fmtDate(e.date)} · ${esc(cat?.name || '')}${linkedAny.has(e.id) ? ' · schon zugeordnet' : ''}</div></span>
+      <span class="amt">${fmt(Number(e.amount_eur))}</span></button>`;
+  };
+  const body = `<div class="stack">
+    <input id="a-q" placeholder="🔍 Ausgabe suchen (Name, Betrag, Datum)" autocomplete="off">
+    <div id="a-list" class="card" style="padding:4px 14px;margin:0;max-height:45vh;overflow:auto"></div>
+    <div id="a-confirm" class="card hidden stack" style="margin:0">
+      <div><label class="f">Gültig bis</label><input type="date" id="a-due"></div>
+      <p class="muted small" id="a-hint" style="margin:0"></p>
+      <button class="btn primary block" id="a-ok">Zuordnen</button>
+    </div></div>`;
+  openSheet(`${w.emoji || '🔧'} Ausgabe zuordnen`, body, (el) => {
+    const q = (s) => el.querySelector(s);
+    const draw = () => {
+      const terms = q('#a-q').value.toLowerCase().split(/\s+/).filter(Boolean);
+      const list = cands.filter(({ e }) => !terms.length || terms.every((t) => searchText(c, e).includes(t))).slice(0, 60);
+      q('#a-list').innerHTML = list.map(rowHtml).join('') || '<p class="muted small">Keine passende Ausgabe.</p>';
+    };
+    const choose = (eid) => {
+      sel = eid;
+      const e = c.d.expenses.find((x) => x.id === eid);
+      const months = expenseMonths(e, w.interval_months);
+      q('#a-due').value = addMonths(e.date, months);
+      q('#a-hint').textContent = Number(e.spread_months) > 1 ? `Laufzeit aus dem Verteilzeitraum der Ausgabe (${monthsLabel(months)}).` : `Laufzeit = Intervall der Wartung (${monthsLabel(months)}).`;
+      q('#a-confirm').classList.remove('hidden');
+      draw();
+      q('#a-confirm').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    };
+    q('#a-q').oninput = draw;
+    q('#a-list').onclick = (ev) => { const b = ev.target.closest('[data-pick]'); if (b) choose(b.dataset.pick); };
+    draw();
+    if (preselect) choose(preselect);
+    q('#a-ok').onclick = async () => {
+      const e = c.d.expenses.find((x) => x.id === sel);
+      const row = store.data.maintenance.find((x) => x.id === id);
+      try {
+        // von einer anderen Wartung lösen, falls dort zugeordnet
+        for (const other of store.data.maintenance.filter((x) => x.id !== id && (x.events || []).some((ev) => ev.expense_id === sel))) {
+          await store.save('maintenance', { ...other, events: other.events.filter((ev) => ev.expense_id !== sel) });
+        }
+        await store.save('maintenance', { ...row, events: [...(row.events || []), { id: uid(), date: e.date, due: q('#a-due').value, expense_id: e.id, kind: 'expense' }] });
+        toast('Zugeordnet ✓');
+        openMaintItem(id);
+      } catch (err) { fail(err); }
+    };
+  });
+}
+
+/** Reparatur ohne Intervall: einer Wartung zuordnen oder neue anlegen. */
+function openLooseRepair(expId) {
+  const c = ctx();
+  const e = c.d.expenses.find((x) => x.id === expId);
+  if (!e) return;
+  const cat = c.catById.get(e.category_id);
+  const body = `<div class="stack">
+    <p style="margin:0">${esc(e.title || cat?.name || 'Reparatur')} · ${fmtDate(e.date)} · <b>${fmt(Number(e.amount_eur))}</b></p>
+    ${c.maint.length ? `<div><label class="f">Zu welcher Wartung gehört das?</label><div class="card" style="padding:4px 14px;margin:0">${c.maint.map((w) => `<button type="button" class="item" data-to="${w.id}"><span class="emo">${esc(w.emoji || '🔧')}</span><span class="grow"><div class="t">${esc(w.name)}</div></span><span class="muted">›</span></button>`).join('')}</div></div>` : ''}
+    <button type="button" class="btn block" id="l-new">＋ Als neue Wartung anlegen</button>
+    <button type="button" class="btn ghost block" id="l-edit">Ausgabe öffnen</button></div>`;
+  openSheet('Reparatur zuordnen', body, (el) => {
+    el.querySelectorAll('[data-to]').forEach((b) => (b.onclick = () => openMaintAssign(b.dataset.to, expId)));
+    el.querySelector('#l-edit').onclick = () => openExpense(expId);
+    el.querySelector('#l-new').onclick = async () => {
+      const months = expenseMonths(e, 12);
+      try {
+        const row = await store.save('maintenance', { name: e.title || cat?.name || 'Reparatur', emoji: cat?.emoji || '🛠️', interval_months: months, area_id: c.areaOf(e), note: null,
+          events: [{ id: uid(), date: e.date, due: addMonths(e.date, months), expense_id: e.id, kind: 'expense' }], sort: store.data.maintenance.length });
+        openMaintItem(row.id);
+      } catch (err) { fail(err); }
+    };
+  });
+}
+
+function openMaintPresets() {
+  const c = ctx();
+  const have = new Set(c.maint.map((w) => w.name.toLowerCase()));
+  const list = MAINT_PRESETS.filter((p) => !have.has(p.name.toLowerCase()));
+  if (!list.length) return toast('Alle typischen Intervalle sind schon eingetragen.');
+  const area = maintArea(c);
+  const body = `<form id="p-form" class="stack">
+    <p class="muted small" style="margin:0">Typische Fristen am Camper, die beim Service oder TÜV nicht ohnehin geprüft werden. Intervall und Datum kannst du danach je Eintrag anpassen.</p>
+    <div>${list.map((p, i) => `<label class="split-row" style="align-items:flex-start"><input type="checkbox" data-i="${i}" checked style="margin-top:3px">
+      <span class="grow"><b>${p.emoji} ${esc(p.name)}</b> · alle ${monthsLabel(p.months)}<div class="muted small">${esc(p.note)}</div></span></label>`).join('')}</div>
+    <p class="muted small" style="margin:0">Bereich: ${esc(area?.emoji || '')} ${esc(area?.name || '')}</p>
+    <button class="btn primary block">Eintragen</button></form>`;
+  openSheet('Typische Intervalle', body, (el) => {
+    el.querySelector('#p-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const chosen = [...el.querySelectorAll('[data-i]:checked')].map((b) => list[Number(b.dataset.i)]);
+      let s = store.data.maintenance.length;
+      try {
+        for (const p of chosen) await store.save('maintenance', { name: p.name, emoji: p.emoji, interval_months: p.months, note: p.note, area_id: area?.id || null, events: [], sort: s++ });
+        closeSheet();
+        toast(`${chosen.length} Intervalle eingetragen – jetzt jeweils das letzte Datum ergänzen`);
+      } catch (err) { fail(err); }
+    };
+  });
+}
+
+function downloadIcs(items, name = 'Wartung') {
+  const blob = new Blob([icsFor(items)], { type: 'text/calendar' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'Wartung'}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------- Suche ----------
+function searchText(c, e) {
+  const cat = c.catById.get(e.category_id);
+  const area = c.areaById.get(cat?.area_id);
+  const a = Number(e.amount), eur = Number(e.amount_eur);
+  return [e.title, cat?.name, area?.name, c.memById.get(e.payer_id)?.name, e.currency, numStr(a), a.toFixed(2).replace('.', ','), a.toFixed(2), numStr(eur), eur.toFixed(2).replace('.', ','),
+    fmtDate(e.date), e.date, monthName(e.date.slice(0, 7))].filter(Boolean).join(' ').toLowerCase();
+}
+function settlementText(c, s) {
+  const eur = Number(s.amount_eur);
+  return ['geldtransfer', 'transfer', c.memById.get(s.from_id)?.name, c.memById.get(s.to_id)?.name, s.note, c.areaById.get(s.area_id)?.name, numStr(eur), eur.toFixed(2).replace('.', ','), fmtDate(s.date), monthName(s.date.slice(0, 7))].filter(Boolean).join(' ').toLowerCase();
+}
+function searchResults(c) {
+  const terms = (ui.search || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return '<p class="muted small center" style="min-height:120px">Suche nach Name, Kategorie, Bereich, Person, Betrag oder Datum.</p>';
+  const hit = (txt) => terms.every((t) => txt.includes(t));
+  const exps = c.exps.filter((e) => hit(searchText(c, e))).map((e) => ({ e, date: e.date }));
+  const sets = c.d.settlements.filter((s) => (!s.area_id || c.visAreaIds.has(s.area_id)) && hit(settlementText(c, s))).map((s) => ({ s, date: s.date }));
+  const all = [...exps, ...sets].sort((a, b) => b.date.localeCompare(a.date));
+  if (!all.length) return '<p class="muted center" style="min-height:120px">Nichts gefunden.</p>';
+  const sum = exps.reduce((s, x) => s + toCents(x.e.amount_eur), 0);
+  let html = `<p class="muted small" style="margin:8px 4px">${exps.length} ${exps.length === 1 ? 'Ausgabe' : 'Ausgaben'} · zusammen ${fmtC(sum)}${sets.length ? ` · ${sets.length} Transfer${sets.length === 1 ? '' : 's'}` : ''}</p>`;
+  let lastDay = null;
+  for (const x of all.slice(0, 200)) {
+    if (x.date !== lastDay) { if (lastDay) html += '</div>'; html += `<div class="day">${fmtDay(x.date)}</div><div class="card" style="padding:4px 14px">`; lastDay = x.date; }
+    html += x.e ? expenseItem(c, x.e) : settlementItem(c, x.s);
+  }
+  return html + '</div>' + (all.length > 200 ? '<p class="muted small">Nur die ersten 200 Treffer.</p>' : '');
+}
+
 // ---------- Sheets ----------
 // ---------- Zurück-Taste: Sheet schließen → zurück zu „Ausgaben“ → App verlassen ----------
 function navTo(v) {
@@ -602,6 +1000,9 @@ function openExpense(id) {
   };
   if (!e && draft.category_id) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
   const parent = e?.recur_parent ? c.d.expenses.find((x) => x.id === e.recur_parent) : null;
+  const origMaint = e ? c.maint.find((w) => (w.events || []).some((ev) => ev.expense_id === e.id))?.id || '' : '';
+  draft.maint = origMaint;
+  const maintSel = c.maint.length && !store.missing('maintenance');
 
   // zuletzt am häufigsten genutzte Kategorien: Häufigkeit in den letzten 40 Einträgen, bei Gleichstand die zuletzt benutzte zuerst
   const recent = [...c.exps].filter((x) => !x.recur_parent).sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 40);
@@ -624,7 +1025,10 @@ function openExpense(id) {
         <select id="x-cur" aria-label="Währung">${CURRENCIES.map(([k, n]) => `<option value="${k}" ${k === draft.currency ? 'selected' : ''} title="${esc(n)}">${k}</option>`).join('')}</select>
       </div>
       <div class="conv" id="x-conv"></div>
-      <div id="x-rate-box" class="row hidden small" style="margin-top:4px"><span class="muted">1 <span id="x-cur-l"></span> =</span><input id="x-rate" inputmode="decimal" style="width:120px;min-height:34px;padding:4px 8px"><span class="muted">€</span></div>
+      <div id="x-fx-warn" class="warn hidden"></div>
+      <div id="x-rate-box" class="ratebox hidden small">
+        <span class="muted">Kurs: 1 <span id="x-cur-l"></span> =</span><span class="row"><input id="x-rate" inputmode="decimal"><span class="muted">€</span></span>
+        <span class="muted">oder Euro gesamt:</span><span class="row"><input id="x-eur" inputmode="decimal"><span class="muted">€</span></span></div>
     </div>
     ${topCats.length ? `<div><div class="topcats">${topCats.map((k) => { const a = c.areaById.get(k.area_id); return `<button type="button" class="topcat ${k.id === draft.category_id ? 'on' : ''}" data-cat="${k.id}" title="${esc(k.name)}"><span class="e">${esc(k.emoji)}</span><span class="a">${esc(a?.emoji || '')} ${esc(a?.name || '')}</span></button>`; }).join('')}</div></div>` : ''}
     <div><label class="f">Alle Kategorien</label><div id="x-cats">${catGrid()}</div></div>
@@ -644,6 +1048,8 @@ function openExpense(id) {
       <select id="x-spread">${[[1, 'Nicht verteilen (nur im Buchungsmonat)'], [3, 'Auf 3 Monate'], [6, 'Auf 6 Monate'], [12, 'Auf 12 Monate (1 Jahr)'], [24, 'Auf 24 Monate (2 Jahre)'], [36, 'Auf 36 Monate (3 Jahre)'], [48, 'Auf 48 Monate (4 Jahre)']].map(([n, l]) => `<option value="${n}" ${draft.spread === n ? 'selected' : ''}>${l}</option>`).join('')}${[1, 3, 6, 12, 24, 36, 48].includes(draft.spread) ? '' : `<option value="${draft.spread}" selected>Auf ${draft.spread} Monate</option>`}</select>
       <p class="muted small" style="margin:4px 0 0">Z. B. Versicherung: In der Monatsstatistik zählt dann jeden Monat ein Teil. Für den Saldo zählt der volle Betrag sofort.</p>
     </div>
+    ${maintSel ? `<div><label class="f">🔧 Wartung (optional)</label><select id="x-maint"><option value="">– keine –</option>${c.maint.map((w) => `<option value="${w.id}" ${w.id === draft.maint ? 'selected' : ''}>${esc(w.emoji || '🔧')} ${esc(w.name)}</option>`).join('')}</select>
+      <p class="muted small" style="margin:4px 0 0">Gilt dann als erledigt, gültig für den Verteilzeitraum (sonst das Intervall der Wartung).</p></div>` : ''}
     <div>
       <label class="f">Aufteilung</label>
       <div class="seg" id="x-mode">
@@ -709,7 +1115,15 @@ function openExpense(id) {
       if (draft.currency !== 'EUR') {
         conv.textContent = (x.amount && x.rate ? `≈ ${fmt(x.amount_eur)} · ` : '') + (draft.rateInfo || '');
         if (document.activeElement !== q('#x-rate')) q('#x-rate').value = draft.rate ? numStr(draft.rate, 6) : '';
+        if (document.activeElement !== q('#x-eur')) q('#x-eur').value = x.amount && x.rate ? numStr(x.amount_eur) : '';
       } else conv.textContent = '';
+      // Warnung, wenn kein (aktueller) Kurs geladen werden konnte
+      const warn = draft.currency === 'EUR' ? '' : draft.fxState === 'fail' && !(draft.rate > 0)
+        ? `⚠️ <b>Umrechnung in Euro nicht möglich</b> (${esc(draft.fxError || 'kein Kurs')}). Bitte unten den Kurs oder den Euro-Betrag (z. B. vom Kontoauszug) eintragen. <button type="button" class="btn sm ghost" id="x-fx-retry">Erneut versuchen</button>`
+        : draft.fxState === 'stale' ? `⚠️ Kein aktueller Kurs erreichbar, es wird der zuletzt geladene verwendet. Bitte prüfen. <button type="button" class="btn sm ghost" id="x-fx-retry">Erneut versuchen</button>` : '';
+      const wb = q('#x-fx-warn');
+      if (wb.dataset.html !== warn) { wb.dataset.html = warn; wb.innerHTML = warn; wb.classList.toggle('hidden', !warn); const r = wb.querySelector('#x-fx-retry'); if (r) r.onclick = () => { getRateFresh(); }; }
+      q('#x-rate').classList.toggle('needs', draft.currency !== 'EUR' && !(draft.rate > 0));
       const res = x.amount ? computeShares(x) : { ok: false, shares: {} };
       for (const m of c.d.members) {
         const s = q(`[data-s="${m.id}"]`);
@@ -725,15 +1139,24 @@ function openExpense(id) {
       return { x, res };
     };
     const loadRate = async () => {
+      draft.fxState = null;
       if (draft.currency === 'EUR') { draft.rate = 1; draft.rateInfo = ''; return update(); }
+      const cur = draft.currency;
       draft.rateInfo = 'Kurs wird geladen …'; update();
       try {
-        const r = await getRate(draft.currency);
+        const r = await getRate(cur);
+        if (cur !== draft.currency) return;
         draft.rate = r.rate;
+        draft.fxState = r.stale ? 'stale' : null;
         draft.rateInfo = `Kurs ${r.source}${r.date ? ' vom ' + r.date : ''}${r.stale ? ' (älter, offline)' : ''}`;
-      } catch (err) { draft.rate = 0; draft.rateInfo = err.message; }
+      } catch (err) {
+        if (cur !== draft.currency) return;
+        draft.rate = 0; draft.rateInfo = ''; draft.fxState = 'fail'; draft.fxError = /offline|verfügbar/i.test(err.message) ? 'offline oder Kursdienst nicht erreichbar' : err.message;
+        setTimeout(() => q('#x-rate')?.focus(), 50);
+      }
       update();
     };
+    const getRateFresh = () => { try { const k = 'hk-fx-cache-v1'; const cc = JSON.parse(localStorage.getItem(k) || '{}'); delete cc[draft.currency]; localStorage.setItem(k, JSON.stringify(cc)); } catch { /* egal */ } loadRate(); };
 
     renderPayer(); renderSplit();
     if (!e && draft.currency !== 'EUR') loadRate();
@@ -742,11 +1165,17 @@ function openExpense(id) {
 
     q('#x-amount').oninput = (ev) => { draft.amount = ev.target.value; update(); };
     q('#x-cur').onchange = (ev) => { draft.currency = ev.target.value; localStorage.setItem('hk-last-cur', JSON.stringify({ cur: draft.currency, at: Date.now() })); renderSplit(); loadRate(); };
-    q('#x-rate').oninput = (ev) => { const r = parseNum(ev.target.value); if (r > 0) { draft.rate = r; draft.rateInfo = 'eigener Kurs'; update(); } };
+    q('#x-rate').oninput = (ev) => { const r = parseNum(ev.target.value); if (r > 0) { draft.rate = r; draft.fxState = null; draft.rateInfo = 'eigener Kurs'; update(); } };
+    q('#x-eur').oninput = (ev) => {
+      const eur = parseNum(ev.target.value), amt = parseNum(draft.amount);
+      if (eur > 0 && amt) { draft.rate = Math.abs(eur / amt); draft.fxState = null; draft.rateInfo = 'Kurs aus Euro-Betrag'; update(); }
+      else if (eur > 0) q('#x-err').textContent = 'Bitte zuerst den Betrag in Fremdwährung eingeben.';
+    };
     q('#x-title').oninput = (ev) => (draft.title = ev.target.value);
     q('#x-date').onchange = (ev) => (draft.date = ev.target.value);
     q('#x-spread').onchange = (ev) => (draft.spread = Number(ev.target.value) || 1);
     q('#x-payer').onchange = (ev) => { draft.payer_id = ev.target.value; };
+    if (q('#x-maint')) q('#x-maint').onchange = (ev) => { draft.maint = ev.target.value; };
     q('#exp-form').addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-cat]');
       if (!b) return;
@@ -795,12 +1224,29 @@ function openExpense(id) {
       q('#x-save').disabled = true;
       try {
         await store.save('expenses', row);
+        if (maintSel && (draft.maint !== origMaint || (draft.maint && (row.date !== e?.date || Number(row.spread_months || 1) !== Number(e?.spread_months || 1))))) {
+          await linkExpenseMaint(row, origMaint, draft.maint);
+        }
         closeSheet();
         toast(draft.id ? 'Gespeichert' : 'Eingetragen ✓');
         if (row.recur) store.materializeRecurring().catch(fail);
       } catch (err) { q('#x-save').disabled = false; fail(err); }
     };
   }, { save: true });
+}
+
+/** Ausgabe als Erledigung einer Wartung eintragen bzw. umhängen. */
+async function linkExpenseMaint(exp, fromId, toId) {
+  if (fromId && fromId !== toId) {
+    const w = store.data.maintenance.find((x) => x.id === fromId);
+    if (w) await store.save('maintenance', { ...w, events: (w.events || []).filter((ev) => ev.expense_id !== exp.id) });
+  }
+  if (!toId) return;
+  const w = store.data.maintenance.find((x) => x.id === toId);
+  if (!w) return;
+  const evt = { id: uid(), date: exp.date, due: addMonths(exp.date, expenseMonths(exp, w.interval_months)), expense_id: exp.id, kind: 'expense' };
+  const events = (w.events || []).filter((ev) => ev.expense_id !== exp.id);
+  await store.save('maintenance', { ...w, events: [...events, evt] });
 }
 
 // ---------- Ausgleich ----------
@@ -1071,6 +1517,18 @@ const actions = {
   'stat-area': (el) => { ui.statArea = el.dataset.v; render(); },
   'stat-month': (el) => { ui.statPeriod = 'm:' + el.dataset.v; render(); },
   'close-sheet': () => closeSheet(),
+  'search-open': () => { ui.search = ''; render(); setTimeout(() => $('#search')?.focus(), 30); },
+  'search-close': () => { ui.search = null; render(); },
+  'maint-open': (el) => openMaintItem(el.dataset.id),
+  'maint-new': () => openMaintItem(null),
+  'maint-presets': () => openMaintPresets(),
+  'maint-loose': (el) => openLooseRepair(el.dataset.id),
+  'maint-ics': () => downloadIcs(maintData(ctx()).items.filter((w) => w.st.due).map((w) => ({ ...w, due: w.st.due })), 'Wartung'),
+  'maint-notify': async () => {
+    const r = await Notification.requestPermission();
+    if (r === 'granted') { toast('Erinnerungen aktiv ✓'); notifyMaint(); } else toast('Keine Erlaubnis für Benachrichtigungen', true);
+    render();
+  },
   'close-sheet-bg': (el, ev) => { if (ev.target === el) closeSheet(); },
   'new-household': () => openSheet('Neuer Haushalt', householdForm(false), (s) => (s.querySelector('#hh-form').onsubmit = submitHousehold)),
   'del-household': async () => {
@@ -1183,6 +1641,11 @@ document.addEventListener('change', (ev) => {
   const el = ev.target.closest('[data-change]');
   if (!el) return;
   try { const r = changes[el.dataset.change]?.(el, ev); if (r?.catch) r.catch(fail); } catch (e) { fail(e); }
+});
+document.addEventListener('input', (ev) => {
+  if (ev.target.id !== 'search') return;
+  ui.search = ev.target.value;
+  $('#search-results').innerHTML = searchResults(ctx());
 });
 document.addEventListener('submit', (ev) => {
   if (ev.target.id !== 'add-member') return;

@@ -3,7 +3,9 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { dueOccurrences, isoDate, toCents } from './calc.js';
 import { getRate } from './fx.js';
 
-export const TABLES = ['areas', 'categories', 'members', 'expenses', 'settlements'];
+export const TABLES = ['areas', 'categories', 'members', 'expenses', 'settlements', 'maintenance'];
+// Tabellen, die erst mit einem späteren Datenbank-Update dazukamen: fehlen sie, läuft die App trotzdem
+const OPTIONAL = new Set(['maintenance']);
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 export const cloudConfigured = () => Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
@@ -15,6 +17,7 @@ const COLUMNS = {
   members: ['id', 'household_id', 'name', 'area_ids', 'role'],
   expenses: ['id', 'household_id', 'category_id', 'title', 'amount', 'currency', 'rate', 'amount_eur', 'payer_id', 'split_mode', 'splits', 'date', 'recur', 'recur_parent', 'spread_months'],
   settlements: ['id', 'household_id', 'from_id', 'to_id', 'amount_eur', 'area_id', 'date', 'note'],
+  maintenance: ['id', 'household_id', 'area_id', 'name', 'emoji', 'interval_months', 'note', 'events', 'sort'],
 };
 // undefined-Werte weglassen (z. B. spread_months, solange die Spalte in der Datenbank optional ist)
 const pick = (table, row) => Object.fromEntries(COLUMNS[table].filter((k) => k in row && row[k] !== undefined).map((k) => [k, row[k]]));
@@ -119,7 +122,11 @@ class CloudAdapter {
   async listHouseholds() { return this.check(await this.sb.from('households').select('id,name').order('created_at')); }
   async load(hid) {
     const res = await Promise.all(TABLES.map((t) => this.sb.from(t).select('*').eq('household_id', hid)));
-    return Object.fromEntries(TABLES.map((t, i) => [t, this.check(res[i])]));
+    this.missing = new Set();
+    return Object.fromEntries(TABLES.map((t, i) => {
+      if (res[i].error && OPTIONAL.has(t)) { this.missing.add(t); return [t, []]; }
+      return [t, this.check(res[i])];
+    }));
   }
   async upsert(table, row) { this.check(await this.sb.from(table).upsert(row)); }
   async upsertMany(table, rows) { this.check(await this.sb.from(table).upsert(rows)); }
@@ -139,7 +146,7 @@ class CloudAdapter {
     let t = null;
     const debounced = () => { clearTimeout(t); t = setTimeout(cb, 300); };
     const ch = this.sb.channel('hh-' + hid);
-    for (const table of TABLES) ch.on('postgres_changes', { event: '*', schema: 'haushalt', table, filter: `household_id=eq.${hid}` }, debounced);
+    for (const table of TABLES.filter((t) => !this.missing?.has(t))) ch.on('postgres_changes', { event: '*', schema: 'haushalt', table, filter: `household_id=eq.${hid}` }, debounced);
     ch.on('postgres_changes', { event: '*', schema: 'haushalt', table: 'households', filter: `id=eq.${hid}` }, debounced);
     ch.subscribe();
     return () => this.sb.removeChannel(ch);
@@ -164,6 +171,8 @@ export class Store {
   get household() { return this.households.find((h) => h.id === this.hid) || null; }
   get meId() { return this.hid ? this.adapter.meId(this.hid, this.data.members) : null; }
   get me() { return this.data.members.find((m) => m.id === this.meId) || null; }
+  /** Tabelle fehlt in der Datenbank (SQL-Update noch nicht ausgeführt)? */
+  missing(table) { return Boolean(this.adapter.missing?.has(table)); }
   get isAdmin() { return this.mode === 'local' || this.me?.role === 'admin'; }
 
   async init() { return this.adapter.init(); }
@@ -304,6 +313,9 @@ export class Store {
       await this.save('expenses', { ...e, id: nid(e.id), category_id: nid(e.category_id), payer_id: nid(e.payer_id), recur_parent: nid(e.recur_parent), splits });
     }
     for (const s of d.settlements || []) await this.save('settlements', { ...s, id: nid(s.id), from_id: nid(s.from_id), to_id: nid(s.to_id), area_id: nid(s.area_id) });
+    for (const w of d.maintenance || []) {
+      await this.save('maintenance', { ...w, id: nid(w.id), area_id: nid(w.area_id), events: (w.events || []).map((ev) => ({ ...ev, expense_id: nid(ev.expense_id) })) });
+    }
     await this.reload();
     return hid;
   }

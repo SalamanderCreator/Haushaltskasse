@@ -225,3 +225,20 @@ input:focus, select:focus { outline: 2px solid var(--primary); outline-offset: -
 .pierow .dot { width: 12px; height: 12px; border-radius: 4px; }
 .pierow .pe { font-size: 18px; text-align: center; }
 .pierow .pl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Wartung */
+.pill { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 999px; white-space: nowrap; flex: none; background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+.pill.ok { background: color-mix(in srgb, var(--pos) 14%, transparent); color: var(--pos); border-color: transparent; }
+.pill.soon { background: color-mix(in srgb, #d97706 18%, transparent); color: #b45309; border-color: transparent; }
+.pill.overdue { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); border-color: transparent; }
+@media (prefers-color-scheme: dark) { .pill.soon { color: #fbbf24; } }
+.warnbox { border-color: #f59e0b; background: color-mix(in srgb, #f59e0b 10%, var(--card)); }
+.warn { margin-top: 8px; padding: 10px 12px; border-radius: 10px; font-size: 14px; border: 1px solid #f59e0b; background: color-mix(in srgb, #f59e0b 12%, var(--card)); }
+.warn .btn { margin-top: 6px; }
+input.needs { outline: 2px solid #f59e0b; outline-offset: -1px; }
+.item.sel { background: var(--primary-soft); border-radius: 10px; }
+nav.tabs button .ico { position: relative; }
+.badge { position: absolute; top: -4px; right: -10px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+input[type=search] { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); min-height: 44px; }
+.ratebox { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 8px; margin-top: 6px; }
+.ratebox input { width: 130px; min-height: 36px; padding: 4px 8px; }
