@@ -13,6 +13,7 @@ const ui = {
   statPeriod: 'month0',
   statMode: 'total',
   search: null, // null = Suche zu, sonst Suchtext
+  push: null, // Push-Status dieses Geräts (wird beim ersten Anzeigen ermittelt)
 };
 
 // ---------- Hilfen ----------
@@ -582,11 +583,13 @@ function viewMaint(c) {
   const { items, loose, due } = maintData(c);
   let html = '';
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  const cloud = store.mode === 'cloud';
   html += `<div class="row wrap" style="margin:8px 0">
     <button class="btn sm primary" data-action="maint-new">＋ Neu</button>
     ${items.some((w) => w.st.due) ? '<button class="btn sm" data-action="maint-ics">📅 In Kalender</button>' : ''}
-    ${perm === 'default' ? '<button class="btn sm" data-action="maint-notify">🔔 Erinnerungen erlauben</button>' : ''}
+    ${!cloud && perm === 'default' ? '<button class="btn sm" data-action="maint-notify">🔔 Erinnerungen erlauben</button>' : ''}
   </div>`;
+  if (cloud) html += pushCard();
   if (!c.maint.length) {
     html += `<div class="card stack"><p style="margin:0">Hier stehen TÜV, Reifen, Gasprüfung und andere Fristen. Einen Monat vor Ablauf erinnert dich die App.</p>
       <button class="btn primary block" data-action="maint-presets">Typische Intervalle eintragen</button></div>`;
@@ -604,7 +607,7 @@ function viewMaint(c) {
     }).join('')}</div>`;
   }
   if (c.maint.length) html += `<p class="center muted small" style="min-height:0;padding:8px"><button class="btn sm ghost" data-action="maint-presets">Weitere typische Intervalle …</button></p>`;
-  if (perm === 'denied') html += '<p class="muted small">Benachrichtigungen sind für diese App im Browser blockiert. Die Erinnerung erscheint dann nur hier und unter „Ausgaben“. Tipp: „📅 In Kalender“ erinnert auch ohne App.</p>';
+  if (perm === 'denied' && !cloud) html += '<p class="muted small">Benachrichtigungen sind für diese App im Browser blockiert. Die Erinnerung erscheint dann nur hier und unter „Ausgaben“. Tipp: „📅 In Kalender“ erinnert auch ohne App.</p>';
   return html;
 }
 
@@ -626,7 +629,7 @@ async function notifyMaint() {
     const seen = new Set(JSON.parse(localStorage.getItem('hk-maint-notified') || '[]'));
     const reg = await navigator.serviceWorker?.getRegistration?.();
     for (const w of due) {
-      const key = `${w.id}|${w.st.due}`;
+      const key = `${w.virtual ? w.expense.id : w.id}|${w.st.due}`;
       if (seen.has(key)) continue;
       const title = `${w.emoji || '🔧'} ${w.name}`;
       const body = w.st.state === 'overdue' ? `War fällig am ${fmtDate(w.st.due)}.` : `Läuft am ${fmtDate(w.st.due)} ab (${inDays(w.st.days)}).`;
@@ -635,6 +638,63 @@ async function notifyMaint() {
     }
     localStorage.setItem('hk-maint-notified', JSON.stringify([...seen].slice(-200)));
   } catch (e) { console.warn('Benachrichtigung:', e); }
+}
+
+// ---------- Push-Erinnerungen (auch bei geschlossener App) ----------
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+async function refreshPushState() {
+  let s = 'unsupported';
+  try {
+    if (pushSupported()) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = await reg?.pushManager.getSubscription();
+      s = Notification.permission === 'denied' ? 'denied' : sub ? 'on' : 'off';
+    }
+  } catch { /* egal */ }
+  if (s !== ui.push) { ui.push = s; if (ui.view === 'maint') render(); }
+}
+function pushCard() {
+  const s = ui.push;
+  if (!s) { refreshPushState(); return ''; }
+  const head = '<div class="row"><span class="emo">🔔</span><span class="grow"><div class="t" style="font-weight:600">Push-Erinnerung</div>';
+  if (s === 'on') return `<div class="card">${head}<div class="small muted">Aktiv auf diesem Gerät ✓ · kommt 1 Monat vor Ablauf, auch wenn die App zu ist</div></span></div>
+    <div class="row wrap" style="margin-top:8px"><button class="btn sm" data-action="push-test">Test senden</button><button class="btn sm ghost" data-action="push-off">Ausschalten</button></div></div>`;
+  if (s === 'off') return `<div class="card">${head}<div class="small muted">Erinnert dich 1 Monat vor Ablauf, auch wenn die App geschlossen ist.</div></span></div>
+    <button class="btn sm primary" data-action="push-on" style="margin-top:8px">Auf diesem Gerät einschalten</button></div>`;
+  if (s === 'denied') return `<div class="card">${head}<div class="small muted">Benachrichtigungen sind für diese App blockiert. In den Einstellungen des Handys bzw. Browsers für diese Seite erlauben, dann neu laden.</div></span></div></div>`;
+  return `<div class="card">${head}<div class="small muted">${isIos() ? 'Am iPhone geht das nur in der installierten App: in Safari Teilen → „Zum Home-Bildschirm“, dann die App von dort öffnen.' : 'Dieser Browser kann keine Push-Nachrichten empfangen. Tipp: „📅 In Kalender“.'}</div></span></div></div>`;
+}
+const b64ToBytes = (b) => { const s = atob((b + '='.repeat((4 - (b.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(s, (ch) => ch.charCodeAt(0)); };
+async function pushOn() {
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { await refreshPushState(); throw new Error('Ohne Erlaubnis für Benachrichtigungen geht es nicht.'); }
+  const key = await store.adapter.pushKey();
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) }); } catch (err) {
+      throw new Error(`Das Gerät hat die Anmeldung für Push-Nachrichten abgelehnt. Benachrichtigungen für diese App erlauben und erneut versuchen. (${err.message})`);
+    }
+  }
+  const j = sub.toJSON();
+  await store.adapter.savePushSub(j.endpoint, j.keys.p256dh, j.keys.auth);
+  ui.push = 'on'; render();
+  toast('Push-Erinnerung eingeschaltet ✓');
+}
+async function pushOff() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager.getSubscription();
+  if (sub) { await store.adapter.deletePushSub(sub.endpoint).catch(() => {}); await sub.unsubscribe(); }
+  ui.push = 'off'; render();
+  toast('Ausgeschaltet');
+}
+async function pushTest() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager.getSubscription();
+  if (!sub) throw new Error('Auf diesem Gerät ist Push nicht eingeschaltet.');
+  const r = await store.adapter.pushTest(sub.endpoint);
+  if (r?.ok) toast('Test geschickt – kommt gleich an'); else throw new Error(r?.error || 'Test fehlgeschlagen');
 }
 
 function findMaint(id) {
@@ -1524,6 +1584,9 @@ const actions = {
   'maint-presets': () => openMaintPresets(),
   'maint-loose': (el) => openLooseRepair(el.dataset.id),
   'maint-ics': () => downloadIcs(maintData(ctx()).items.filter((w) => w.st.due).map((w) => ({ ...w, due: w.st.due })), 'Wartung'),
+  'push-on': () => pushOn(),
+  'push-off': () => pushOff(),
+  'push-test': () => pushTest(),
   'maint-notify': async () => {
     const r = await Notification.requestPermission();
     if (r === 'granted') { toast('Erinnerungen aktiv ✓'); notifyMaint(); } else toast('Keine Erlaubnis für Benachrichtigungen', true);

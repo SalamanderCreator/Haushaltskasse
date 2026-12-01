@@ -39,6 +39,12 @@ Danach meldet man sich per E-Mail an. Personen lädt man unter *Einstellungen �
 
 **Update für die Wartung:** Wer die Datenbank schon vorher eingerichtet hat, führt einmal [`supabase/update-wartung.sql`](supabase/update-wartung.sql) im SQL Editor aus.
 
+**Push-Erinnerungen für die Wartung** (optional, kommen auch bei geschlossener App):
+1. SQL Editor: [`supabase/update-push.sql`](supabase/update-push.sql) ausführen.
+2. **Edge Functions → Deploy a new function → Via Editor**, Name `wartung-push`, Inhalt von [`supabase/functions/wartung-push/index.ts`](supabase/functions/wartung-push/index.ts) einfügen, **Deploy**. Danach in den Einstellungen der Funktion *Verify JWT* ausschalten.
+3. SQL Editor: [`supabase/cron-push.sql`](supabase/cron-push.sql) ausführen (prüft täglich um 8 Uhr).
+4. In der App unter *Wartung → Push-Erinnerung* auf jedem Gerät einschalten (iPhone: nur in der zum Home-Bildschirm hinzugefügten App).
+
 Daten aus dem lokalen Modus lassen sich per Export/Import in den gemeinsamen Haushalt übernehmen.
 
 ## Entwicklung

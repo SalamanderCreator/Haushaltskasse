@@ -140,6 +140,25 @@ class CloudAdapter {
   async claimInvite(code) { return this.check(await this.sb.rpc('claim_invite', { p_code: code })); }
   async inviteCode(memberId) { return this.check(await this.sb.rpc('invite_code', { p_member: memberId })); }
   async leaveHousehold(hid) { this.check(await this.sb.rpc('leave_household', { p_household: hid })); }
+  // Push-Erinnerungen (Edge Function "wartung-push", siehe supabase/functions)
+  async pushCall(body) {
+    const { data, error } = await this.sb.functions.invoke('wartung-push', { body });
+    if (error) {
+      const status = error.context?.status;
+      if (status === 404) throw new Error('Der Push-Dienst ist in Supabase noch nicht eingerichtet (Edge Function „wartung-push“ fehlt).');
+      let msg = error.message;
+      try { msg = (await error.context.json()).error || msg; } catch { /* egal */ }
+      throw new Error(msg);
+    }
+    return data;
+  }
+  async pushKey() { return (await this.pushCall({ action: 'key' })).publicKey; }
+  async pushTest(endpoint) { return this.pushCall({ action: 'test', endpoint }); }
+  async savePushSub(endpoint, p256dh, auth) {
+    const { error } = await this.sb.rpc('save_push_sub', { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth });
+    if (error) throw new Error(/save_push_sub/.test(error.message) ? 'In Supabase fehlt noch das SQL-Update für Push (update-push.sql).' : error.message);
+  }
+  async deletePushSub(endpoint) { await this.sb.rpc('delete_push_sub', { p_endpoint: endpoint }); }
   meId(_hid, members) { return members.find((m) => m.user_id === this.user?.id)?.id; }
   setMe() {}
   subscribe(hid, cb) {
