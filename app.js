@@ -1,6 +1,7 @@
 import { Store, uid, cloudConfigured } from './store.js';
 import { computeShares, computeBalances, suggestTransfers, parseNum, toCents, isoDate, recurLabel, roundHalfEven, spreadParts } from './calc.js';
 import { getRate, CURRENCIES } from './fx.js';
+import { isFuelCategory, fuelSegments, fuelSummary, lastOdometer } from './fuel.js';
 import { addMonths, maintStatus, isRepairCategory, expenseMonths, remindDate, MAINT_PRESETS, icsFor } from './maint.js';
 import { readTricount, splitCategory, similarName, KEYWORD_RULES } from './tricount.js';
 
@@ -13,6 +14,7 @@ const ui = {
   statPeriod: 'month0',
   statMode: 'total',
   search: null, // null = Suche zu, sonst Suchtext
+  statTab: 'money', // Statistik: 'money' = Ausgaben, 'fuel' = Verbrauch
   push: null, // Push-Status dieses Geräts (wird beim ersten Anzeigen ermittelt)
 };
 
@@ -255,7 +257,7 @@ function expenseItem(c, e) {
   return `<button class="item" data-action="edit-expense" data-id="${e.id}">
     <span class="emo">${esc(cat?.emoji || '❔')}</span>
     <span class="grow"><div class="t">${esc(e.title || cat?.name || 'Ausgabe')}${rec}${spread}</div>
-      <div class="s">${e.payer_id === c.me?.id ? 'Du hast' : esc(c.memById.get(e.payer_id)?.name || 'Unbekannt') + ' hat'} bezahlt${e.title ? ' · ' + esc(cat?.name || '') : ''}</div></span>
+      <div class="s">${e.payer_id === c.me?.id ? 'Du hast' : esc(c.memById.get(e.payer_id)?.name || 'Unbekannt') + ' hat'} bezahlt${e.title ? ' · ' + esc(cat?.name || '') : ''}${e.liters != null ? ` · ${numStr(Number(e.liters))} l` : ''}${e.odometer != null ? ` · ${Number(e.odometer).toLocaleString('de-DE')} km` : ''}</div></span>
     <span class="amt">${fmt(Number(e.amount_eur))}${foreign}<div class="s">${mine ? 'mein Anteil ' + fmtC(mine) : ''}</div></span>
   </button>`;
 }
@@ -369,7 +371,43 @@ function periodRange(p) {
   return [`${m}-01`, `${m}-31`, monthName(m)];
 }
 
+function statTabs(c) {
+  if (!c.visCats.some(isFuelCategory)) return '';
+  return `<div class="seg" style="margin-top:8px"><button data-action="stat-tab" data-v="money" class="${ui.statTab !== 'fuel' ? 'on' : ''}">📊 Ausgaben</button><button data-action="stat-tab" data-v="fuel" class="${ui.statTab === 'fuel' ? 'on' : ''}">⛽ Verbrauch</button></div>`;
+}
+
+function viewFuel(c) {
+  let html = statTabs(c);
+  const areas = c.visAreas.filter((a) => c.visCats.some((k) => k.area_id === a.id && isFuelCategory(k)));
+  const n1 = (v) => (v === null ? '–' : numStr(v, 1).replace(/^(\d+)$/, '$1,0'));
+  for (const a of areas) {
+    const entries = c.exps.filter((e) => !e.recur && c.areaOf(e) === a.id && isFuelCategory(c.catById.get(e.category_id)));
+    const segs = fuelSegments(entries);
+    const sum = fuelSummary(segs);
+    const withKm = entries.filter((e) => e.odometer != null).length;
+    html += areas.length > 1 ? `<div class="day">${esc(a.emoji)} ${esc(a.name)}</div>` : '';
+    if (!segs.length) {
+      html += `<div class="card"><p style="margin:0">⛽ Für den Verbrauch braucht es mindestens zwei Tankungen mit Kilometerstand${withKm ? ' (eine ist schon da)' : ''}. Tankungen dazwischen ohne km-Stand werden mit ihren Litern mitgerechnet.</p>
+        <p class="muted small" style="margin:8px 0 0">Am genauesten wird es, wenn du immer volltankst.</p></div>`;
+      continue;
+    }
+    html += `<div class="card"><div class="row" style="align-items:flex-end"><span class="grow"><div class="s muted">Ø Verbrauch</div><div class="big">${n1(sum.per100)} <span style="font-size:16px">l/100 km</span></div></span></div>
+      <div class="kpis"><div><b>${sum.cost100 === null ? '–' : fmt(sum.cost100)}</b><span>pro 100 km</span></div><div><b>${sum.perLiter === null ? '–' : fmt(sum.perLiter)}</b><span>pro Liter</span></div><div><b>${sum.km.toLocaleString('de-DE')} km</b><span>gemessen</span></div></div></div>`;
+    const shown = segs.filter((x) => x.per100 !== null).slice(-12);
+    if (shown.length > 1) {
+      const max = Math.max(...shown.map((x) => x.per100));
+      html += `<div class="card"><h2>Verbrauch je Strecke</h2><div class="months">${shown.map((x) => `<div class="m" title="${fmtDate(x.from)} – ${fmtDate(x.to)}: ${n1(x.per100)} l/100 km"><span class="lbl">${n1(x.per100)}</span><div class="col" style="height:${Math.max(4, (x.per100 / max) * 80)}%"></div><span class="lbl">${x.to.slice(8, 10)}.${x.to.slice(5, 7)}.</span></div>`).join('')}</div>
+        <p class="muted small" style="margin:6px 0 0">l/100 km, beschriftet mit dem Datum der Tankung mit km-Stand</p></div>`;
+    }
+    html += `<div class="card"><h2>Strecken</h2>${[...segs].reverse().map((x) => `<div class="item"><span class="grow"><div class="t">${fmtDate(x.from)} – ${fmtDate(x.to)}</div>
+      <div class="s">${x.km.toLocaleString('de-DE')} km · ${numStr(x.liters)} l${x.fills > 1 ? ` · ${x.fills} Tankungen` : ''}${x.cost100 !== null && !x.error ? ` · ${fmt(x.cost100 / 100)}/100 km` : ''}</div>
+      ${x.error ? `<div class="s neg">⚠️ ${esc(x.error)}</div>` : ''}</span><span class="amt">${x.per100 === null ? '–' : n1(x.per100) + ' l'}</span></div>`).join('')}</div>`;
+  }
+  return html;
+}
+
 function viewStats(c) {
+  if (ui.statTab === 'fuel' && c.visCats.some(isFuelCategory)) return viewFuel(c);
   const [from, to] = periodRange(ui.statPeriod);
   const meId = c.me?.id;
   const value = (e) => {
@@ -388,7 +426,7 @@ function viewStats(c) {
   const months = [...new Set(c.past.map((e) => e.date.slice(0, 7)))].sort().reverse();
   const opts = [['month0', 'Dieser Monat'], ['month1', 'Letzter Monat'], ['year0', 'Dieses Jahr'], ['year1', 'Letztes Jahr'], ['all', 'Gesamt'], ...months.map((m) => ['m:' + m, monthName(m)])];
 
-  let html = `<div class="row" style="margin-top:8px">
+  let html = statTabs(c) + `<div class="row" style="margin-top:8px">
       <select data-change="stat-period" class="grow">${opts.map(([k, l]) => `<option value="${k}" ${ui.statPeriod === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       <div class="seg" style="flex:none">
         <button data-action="stat-mode" data-v="total" class="${ui.statMode === 'total' ? 'on' : ''}">Alle</button>
@@ -1053,10 +1091,11 @@ function openExpense(id) {
     split_mode: e.split_mode, participants: new Set(Object.keys(e.splits || {})),
     values: Object.fromEntries(Object.entries(e.splits || {}).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, numStr(Number(v), 4)])),
     touched: true, recur: e.recur ? { ...e.recur } : null, recur_parent: e.recur_parent, spread: Number(e.spread_months) || 1, hadSpread: e.spread_months != null,
+    liters: e.liters != null ? numStr(Number(e.liters)) : '', odometer: e.odometer != null ? String(e.odometer) : '', hadFuel: e.liters != null || e.odometer != null,
   } : {
     amount: '', currency: lastCurrency(), rate: 1, rateInfo: '',
     category_id: c.visCats.some((k) => k.id === lastCat) ? lastCat : null, title: '', payer_id: c.me?.id, date: today(),
-    split_mode: 'equal', participants: new Set(), values: {}, touched: false, recur: null, spread: 1, hadSpread: false,
+    split_mode: 'equal', participants: new Set(), values: {}, touched: false, recur: null, spread: 1, hadSpread: false, liters: '', odometer: '', hadFuel: false,
   };
   if (!e && draft.category_id) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
   const parent = e?.recur_parent ? c.d.expenses.find((x) => x.id === e.recur_parent) : null;
@@ -1090,9 +1129,16 @@ function openExpense(id) {
         <span class="muted">Kurs: 1 <span id="x-cur-l"></span> =</span><span class="row"><input id="x-rate" inputmode="decimal"><span class="muted">€</span></span>
         <span class="muted">oder Euro gesamt:</span><span class="row"><input id="x-eur" inputmode="decimal"><span class="muted">€</span></span></div>
     </div>
+    <div id="x-fuel-box" class="hidden">
+      <div class="row">
+        <div class="grow"><label class="f">Liter</label><input id="x-liters" inputmode="decimal" placeholder="z. B. 52,4" value="${esc(draft.liters)}"></div>
+        <div class="grow"><label class="f">Kilometerstand</label><input id="x-odo" inputmode="numeric" placeholder="optional" value="${esc(draft.odometer)}"></div>
+      </div>
+      <p class="muted small" id="x-fuel-hint" style="margin:4px 0 0"></p>
+    </div>
     ${topCats.length ? `<div><div class="topcats">${topCats.map((k) => { const a = c.areaById.get(k.area_id); return `<button type="button" class="topcat ${k.id === draft.category_id ? 'on' : ''}" data-cat="${k.id}" title="${esc(k.name)}"><span class="e">${esc(k.emoji)}</span><span class="a">${esc(a?.emoji || '')} ${esc(a?.name || '')}</span></button>`; }).join('')}</div></div>` : ''}
     <div><label class="f">Alle Kategorien</label><div id="x-cats">${catGrid()}</div></div>
-    <div><label class="f">Name (optional)</label><input id="x-title" value="${esc(draft.title)}" placeholder="z. B. Wocheneinkauf"></div>
+    <div id="x-title-box"><label class="f">Name (optional)</label><input id="x-title" value="${esc(draft.title)}" placeholder="z. B. Wocheneinkauf"></div>
     <div class="row">
       <div class="grow"><label class="f">Bezahlt von</label><select id="x-payer"></select></div>
       <div style="width:44%"><label class="f">Datum</label><input type="date" id="x-date" value="${draft.date}" required></div>
@@ -1232,6 +1278,31 @@ function openExpense(id) {
       else if (eur > 0) q('#x-err').textContent = 'Bitte zuerst den Betrag in Fremdwährung eingeben.';
     };
     q('#x-title').oninput = (ev) => (draft.title = ev.target.value);
+    // Tanken: Liter und Kilometerstand statt Name
+    const isFuel = () => isFuelCategory(c.catById.get(draft.category_id));
+    const fuelEntries = () => c.d.expenses.filter((x) => x.id !== draft.id && c.catById.get(x.category_id)?.area_id === c.catById.get(draft.category_id)?.area_id && isFuelCategory(c.catById.get(x.category_id)));
+    const syncFuel = () => {
+      const f = isFuel();
+      q('#x-fuel-box').classList.toggle('hidden', !f);
+      q('#x-title-box').classList.toggle('hidden', f && !draft.title);
+      if (!f) return;
+      const prev = lastOdometer(fuelEntries().filter((x) => x.date <= (draft.date || today())));
+      const km = parseInt(String(draft.odometer).replace(/\D/g, ''), 10);
+      let hint = prev ? `Letzter Kilometerstand: ${Number(prev.odometer).toLocaleString('de-DE')} km am ${fmtDate(prev.date)}.` : 'Noch kein Kilometerstand eingetragen. Ab dem ersten wird der Verbrauch berechnet.';
+      if (prev && km > 0) {
+        if (km <= Number(prev.odometer)) hint += ' ⚠️ Der neue Stand ist nicht größer.';
+        else {
+          const me = { id: draft.id || 'neu', date: draft.date || today(), created_at: '~', liters: parseNum(draft.liters) || null, odometer: km, amount_eur: 0 };
+          const seg = fuelSegments([...fuelEntries(), me]).find((x) => x.kmTo === km && x.to === me.date);
+          if (seg) hint += ` Seitdem ${seg.km.toLocaleString('de-DE')} km${seg.per100 ? ` · ≈ ${numStr(seg.per100, 1)} l/100 km` : ''}.`;
+        }
+      }
+      q('#x-fuel-hint').textContent = hint + ' Ohne km-Stand werden die Liter bis zum nächsten km-Stand mitgerechnet.';
+    };
+    q('#x-liters').oninput = (ev) => { draft.liters = ev.target.value; syncFuel(); };
+    q('#x-odo').oninput = (ev) => { draft.odometer = ev.target.value; syncFuel(); };
+    q('#x-date').addEventListener('change', () => setTimeout(syncFuel));
+    syncFuel();
     q('#x-date').onchange = (ev) => (draft.date = ev.target.value);
     q('#x-spread').onchange = (ev) => (draft.spread = Number(ev.target.value) || 1);
     q('#x-payer').onchange = (ev) => { draft.payer_id = ev.target.value; };
@@ -1242,7 +1313,7 @@ function openExpense(id) {
       draft.category_id = b.dataset.cat;
       el.querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('on', x.dataset.cat === b.dataset.cat));
       if (!draft.touched) draft.participants = new Set(c.areaMembers(c.catById.get(draft.category_id).area_id).map((m) => m.id));
-      renderPayer(); renderSplit();
+      renderPayer(); renderSplit(); syncFuel();
     });
     q('#x-mode').onclick = (ev) => { const b = ev.target.closest('[data-mode]'); if (!b) return; draft.split_mode = b.dataset.mode; draft.values = {}; renderSplit(); };
     if (q('#x-transfer')) q('#x-transfer').onclick = () => openSettle(null, null, 0);
@@ -1280,6 +1351,12 @@ function openExpense(id) {
         // nur mitsenden, wenn benutzt (die Spalte gibt es erst nach dem Datenbank-Update)
         spread_months: draft.spread > 1 ? draft.spread : draft.hadSpread ? null : undefined,
       };
+      if (isFuel()) {
+        const l = parseNum(draft.liters), km = parseInt(String(draft.odometer).replace(/\D/g, ''), 10);
+        if (draft.liters && !(l > 0)) return (q('#x-err').textContent = 'Bitte gültige Liter eingeben.');
+        row.liters = l > 0 ? Math.round(l * 100) / 100 : draft.hadFuel ? null : undefined;
+        row.odometer = km >= 0 ? km : draft.hadFuel ? null : undefined;
+      } else if (draft.hadFuel) { row.liters = null; row.odometer = null; }
       localStorage.setItem('hk-last-cat', draft.category_id);
       q('#x-save').disabled = true;
       try {
@@ -1290,7 +1367,11 @@ function openExpense(id) {
         closeSheet();
         toast(draft.id ? 'Gespeichert' : 'Eingetragen ✓');
         if (row.recur) store.materializeRecurring().catch(fail);
-      } catch (err) { q('#x-save').disabled = false; fail(err); }
+      } catch (err) {
+        q('#x-save').disabled = false;
+        if (/liters|odometer/.test(err.message)) err = new Error('Für Liter und Kilometerstand fehlt noch das Datenbank-Update (update-tanken.sql in Supabase ausführen).');
+        fail(err);
+      }
     };
   }, { save: true });
 }
@@ -1573,6 +1654,7 @@ const actions = {
   'edit-expense': (el) => openExpense(el.dataset.id),
   settle: (el) => openSettle(el.dataset.from, el.dataset.to, Number(el.dataset.cents) || 0, ui.balArea),
   'del-settlement': (el) => store.remove('settlements', el.dataset.id).then(() => toast('Gelöscht')),
+  'stat-tab': (el) => { ui.statTab = el.dataset.v; window.scrollTo(0, 0); render(); },
   'stat-mode': (el) => { ui.statMode = el.dataset.v; render(); },
   'stat-area': (el) => { ui.statArea = el.dataset.v; render(); },
   'stat-month': (el) => { ui.statPeriod = 'm:' + el.dataset.v; render(); },

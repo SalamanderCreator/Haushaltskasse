@@ -13,6 +13,7 @@ Gemeinsame Ausgaben aufschreiben, aufteilen und ausgleichen – ähnlich wie Tri
 - **Statistik** je Bereich, je Kategorie, je Person und Monat, wahlweise Gesamtausgaben oder „mein Anteil“
 - Läuft als **Web-App** (am Handy „Zum Startbildschirm hinzufügen“), funktioniert auch offline
 - **Wartung** (z. B. Camper): TÜV, Reifen, Gasprüfung und weitere typische Intervalle, Ausgaben zuordnen, Fristen verlängern, Erinnerung einen Monat vorher (in der App, als Benachrichtigung und per Kalenderdatei). Ausgaben der Kategorie „Reparatur“ mit Verteilzeitraum erscheinen automatisch
+- **Tanken** mit Liter und Kilometerstand, Statistik **Verbrauch** (l/100 km, €/100 km). Tankungen ohne km-Stand zählen bis zum nächsten km-Stand mit
 - **Suche** (🔍) in den Ausgaben nach Name, Kategorie, Person, Betrag oder Datum
 - **Tricount-Import** (CSV-Export je Bereich, Personen und Kategorien werden zugeordnet, Duplikate übersprungen)
 - Export / Import als JSON
@@ -39,6 +40,8 @@ Danach meldet man sich per E-Mail an. Personen lädt man unter *Einstellungen �
 
 **Update für die Wartung:** Wer die Datenbank schon vorher eingerichtet hat, führt einmal [`supabase/update-wartung.sql`](supabase/update-wartung.sql) im SQL Editor aus.
 
+**Update für Tanken (Liter/km):** einmal [`supabase/update-tanken.sql`](supabase/update-tanken.sql) ausführen.
+
 **Push-Erinnerungen für die Wartung** (optional, kommen auch bei geschlossener App):
 1. SQL Editor: [`supabase/update-push.sql`](supabase/update-push.sql) ausführen.
 2. **Edge Functions → Deploy a new function → Via Editor**, Name `wartung-push`, Inhalt von [`supabase/functions/wartung-push/index.ts`](supabase/functions/wartung-push/index.ts) einfügen, **Deploy**. Danach in den Einstellungen der Funktion *Verify JWT* ausschalten.
@@ -58,6 +61,7 @@ npm test       # Tests der Rechenlogik (Aufteilung, Salden, Wiederholungen)
 |---|---|
 | `calc.js` | Aufteilung, Salden, Ausgleichsvorschläge, Wiederholungstermine |
 | `fx.js` | Wechselkurse |
+| `fuel.js` | Tanken: Verbrauch aus Litern und Kilometerstand |
 | `maint.js` | Wartungsintervalle, Fälligkeiten, Kalenderdatei |
 | `store.js` | Datenhaltung lokal bzw. Supabase |
 | `app.js` | Oberfläche |

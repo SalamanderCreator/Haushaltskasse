@@ -15,7 +15,7 @@ const COLUMNS = {
   areas: ['id', 'household_id', 'name', 'emoji', 'sort'],
   categories: ['id', 'household_id', 'area_id', 'name', 'emoji', 'sort'],
   members: ['id', 'household_id', 'name', 'area_ids', 'role'],
-  expenses: ['id', 'household_id', 'category_id', 'title', 'amount', 'currency', 'rate', 'amount_eur', 'payer_id', 'split_mode', 'splits', 'date', 'recur', 'recur_parent', 'spread_months'],
+  expenses: ['id', 'household_id', 'category_id', 'title', 'amount', 'currency', 'rate', 'amount_eur', 'payer_id', 'split_mode', 'splits', 'date', 'recur', 'recur_parent', 'spread_months', 'liters', 'odometer'],
   settlements: ['id', 'household_id', 'from_id', 'to_id', 'amount_eur', 'area_id', 'date', 'note'],
   maintenance: ['id', 'household_id', 'area_id', 'name', 'emoji', 'interval_months', 'note', 'events', 'sort'],
 };

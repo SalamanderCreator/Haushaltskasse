@@ -73,6 +73,9 @@ create table if not exists haushalt.expenses (
 );
 -- Auf mehrere Monate verteilen (nur Statistik), ergänzt nach der ersten Version
 alter table haushalt.expenses add column if not exists spread_months int check (spread_months between 1 and 120);
+-- Tanken: Liter und Kilometerstand (für den Verbrauch)
+alter table haushalt.expenses add column if not exists liters numeric(8,2) check (liters > 0);
+alter table haushalt.expenses add column if not exists odometer int check (odometer >= 0);
 create unique index if not exists expenses_recur_once on haushalt.expenses (recur_parent, date) where recur_parent is not null;
 create index if not exists expenses_household on haushalt.expenses (household_id, date);
 

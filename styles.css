@@ -242,3 +242,7 @@ nav.tabs button .ico { position: relative; }
 input[type=search] { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); min-height: 44px; }
 .ratebox { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 8px; margin-top: 6px; }
 .ratebox input { width: 130px; min-height: 36px; padding: 4px 8px; }
+.kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+.kpis > div { background: var(--bg); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kpis b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpis span { font-size: 12px; color: var(--muted); }
