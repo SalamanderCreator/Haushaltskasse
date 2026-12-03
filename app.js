@@ -67,11 +67,13 @@ function ctx() {
 }
 
 // ---------- Start ----------
+let authReadyDone;
+const authReady = new Promise((r) => (authReadyDone = r));
 async function boot() {
   const inv = location.hash.match(/invite=([a-f0-9]+)/);
   if (inv) { localStorage.setItem('hk-pending-invite', inv[1]); history.replaceState(null, '', location.pathname); }
   try {
-    const { user } = await step('Verbindung wird hergestellt', store.init());
+    const { user } = await step('Verbindung wird hergestellt', store.init()).finally(() => authReadyDone());
     if (store.mode === 'cloud') {
       // Supabase-Aufrufe nie direkt im Auth-Callback (sonst kann sich supabase-js verklemmen) → per setTimeout entkoppeln
       store.adapter.onAuth((u) => setTimeout(() => { if (u && !store.hid) startOnce().catch(showStartError); if (!u) { starting = null; renderLogin(); } }, 0));
@@ -147,7 +149,7 @@ function renderLogin() {
       <button class="btn primary block">Code senden</button>
     </form>
     <form id="code-form" class="stack hidden">
-      <p class="muted small" style="margin:0">E-Mail verschickt. Gib den Code aus der E-Mail ein (oder tippe auf den Link darin):</p>
+      <p class="muted small" style="margin:0">E-Mail verschickt. Gib den Code aus der E-Mail hier ein. Bitte nicht auf den Link tippen: Der öffnet oft einen anderen Browser, und hier bist du dann nicht angemeldet.</p>
       <input id="login-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code" maxlength="10">
       <button class="btn primary block">Anmelden</button>
     </form>` : `
@@ -1822,7 +1824,14 @@ if (navigator.storage?.persist) navigator.storage.persisted().then((p) => p || n
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadController = Boolean(navigator.serviceWorker.controller);
   let reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded && !$('#sheet-root').innerHTML) { reloaded = true; location.reload(); } });
+  // Vor dem Neuladen warten, bis eine laufende Erneuerung der Anmeldung fertig gespeichert ist.
+  // Sonst geht der neue Anmelde-Schlüssel verloren und man ist nach dem Update abgemeldet.
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
+    if (!hadController || reloaded || $('#sheet-root').innerHTML) return;
+    reloaded = true;
+    try { await authReady; await store.adapter.sb?.auth.getSession(); } catch { /* egal */ }
+    setTimeout(() => location.reload(), 300);
+  });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
   }).catch(() => {});

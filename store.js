@@ -117,7 +117,8 @@ class CloudAdapter {
     const { error } = await this.sb.auth.updateUser({ password });
     if (error) throw error;
   }
-  async logout() { await this.sb.auth.signOut(); this.user = null; }
+  // nur dieses Gerät abmelden (nicht alle Geräte und nicht die anderen Apps im selben Supabase-Projekt)
+  async logout() { await this.sb.auth.signOut({ scope: 'local' }); this.user = null; }
   check({ data, error }) { if (error) throw new Error(error.message); return data; }
   async listHouseholds() { return this.check(await this.sb.from('households').select('id,name').order('created_at')); }
   async load(hid) {
