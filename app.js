@@ -139,6 +139,7 @@ function renderLogin() {
     <div style="font-size:48px">🧾</div>
     <h1 style="margin:0">Haushaltskasse</h1>
     ${localStorage.getItem('hk-pending-invite') ? '<p class="card">📨 Du wurdest eingeladen. Nach der Anmeldung bist du automatisch dabei.</p>' : ''}
+    ${isIos() && !standalone() ? '<p class="card small" style="text-align:left">📲 <b>Tipp fürs iPhone:</b> In Safari meldet iOS dich nach einigen Tagen ab. Besser: Teilen → <b>„Zum Home-Bildschirm“</b>, die App von dort öffnen und dort einmal anmelden (mit Code oder Passwort, nicht über den Link in der Mail). Dann bleibst du angemeldet.</p>' : ''}
     <div class="seg"><button data-mode="mail" class="${mode === 'mail' ? 'on' : ''}">Code per E-Mail</button><button data-mode="pw" class="${mode === 'pw' ? 'on' : ''}">Mit Passwort</button></div>
     ${mode === 'mail' ? `
     <form id="login-form" class="stack">
@@ -680,6 +681,7 @@ async function notifyMaint() {
 
 // ---------- Push-Erinnerungen (auch bei geschlossener App) ----------
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function refreshPushState() {
   let s = 'unsupported';
@@ -1812,6 +1814,9 @@ if (window.visualViewport) {
 document.addEventListener('focusin', (ev) => {
   if (ev.target.closest?.('.sheet')) setTimeout(() => ev.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
 });
+
+// Gespeicherte Anmeldung möglichst nicht vom Browser aufräumen lassen
+if (navigator.storage?.persist) navigator.storage.persisted().then((p) => p || navigator.storage.persist()).catch(() => {});
 
 // Service Worker: neue Versionen sofort holen und die App dann einmal neu laden
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
